@@ -96,7 +96,10 @@ class CampaignTopicServiceImpl implements CampaignTopicService {
 
     private static CampaignTopicDTO toDTO(CampaignTopic topic, TopicRateStats rates) {
         boolean byCampaigns = rates != null && rates.campaigns() >= MIN_RATED_CAMPAIGNS;
-        Long average = byCampaigns ? rates.averageRatePerThousandKopecks() : topic.getAverageRatePerThousandKopecks();
+        // Long.valueOf обязателен: с примитивом тернарник распакует null из справочника в NPE
+        Long average = byCampaigns
+                ? Long.valueOf(rates.averageRatePerThousandKopecks())
+                : topic.getAverageRatePerThousandKopecks();
         return new CampaignTopicDTO(topic.getCode(), topic.getName(), average,
                 byCampaigns ? rates.campaigns() : 0L, recommended(average));
     }
