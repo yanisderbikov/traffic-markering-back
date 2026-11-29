@@ -7,8 +7,12 @@ import org.springframework.stereotype.Component;
 import ru.trafficmarkering.model.campaign.CampaignTopic;
 import ru.trafficmarkering.repository.GetterCampaignTopic;
 import ru.trafficmarkering.repository.SaverCampaignTopic;
+import ru.trafficmarkering.repository.TopicRateStats;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import java.util.Optional;
 
 @Component
@@ -53,6 +57,23 @@ class CampaignTopicManager implements GetterCampaignTopic, SaverCampaignTopic {
         String escaped = normalizedQuery.replace("!", "!!").replace("%", "!%").replace("_", "!_");
         try {
             return campaignTopicRepo.search("%" + escaped + "%", escaped + "%", limit);
+        } catch (Exception e) {
+            log.error(e);
+            throw new RuntimeException("Database exception", e);
+        }
+    }
+
+    @Override
+    public Map<String, TopicRateStats> getAverageRates(Collection<String> codes, String excludedPublicId) {
+        if (codes == null || codes.isEmpty()) {
+            return Map.of();
+        }
+        try {
+            return campaignTopicRepo.averageRates(codes, excludedPublicId != null ? excludedPublicId : "").stream()
+                    .filter(row -> row.getAverageRate() != null)
+                    .collect(Collectors.toMap(CampaignTopicRateRow::getCode,
+                            row -> new TopicRateStats(Math.round(row.getAverageRate()),
+                                    row.getCampaigns() != null ? row.getCampaigns() : 0L)));
         } catch (Exception e) {
             log.error(e);
             throw new RuntimeException("Database exception", e);

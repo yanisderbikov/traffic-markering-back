@@ -6,6 +6,7 @@ import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import ru.trafficmarkering.model.campaign.CampaignTopic;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -29,4 +30,22 @@ interface CampaignTopicRepo extends JpaRepository<CampaignTopic, String> {
     List<CampaignTopic> search(@Param("contains") String contains,
                                @Param("prefix") String prefix,
                                @Param("limit") int limit);
+
+    /**
+     * Сколько ставят другие заказчики: у объявления с несколькими тематиками берём ставку строки
+     * этой тематики, у объявления с одной — общую ставку. Черновики не считаем, своё объявление
+     * исключаем по public_id (пустая строка — исключать нечего).
+     */
+    @Query(value = "select r.code as code, avg(r.rate) as \"averageRate\", count(*) as campaigns from ("
+            + "select cr.topic_code as code, cr.rate_per_thousand_kopecks as rate from campaign_content_rate cr "
+            + "join campaign c on c.id = cr.campaign_id "
+            + "where c.status <> 'DRAFT' and c.public_id <> :publicId and cr.topic_code in (:codes) "
+            + "union all "
+            + "select c.topic as code, c.rate_per_thousand_kopecks as rate from campaign c "
+            + "where c.status <> 'DRAFT' and c.public_id <> :publicId and c.topic in (:codes) "
+            + "and c.rate_per_thousand_kopecks > 0 "
+            + "and not exists (select 1 from campaign_content_rate cr where cr.campaign_id = c.id)"
+            + ") r group by r.code", nativeQuery = true)
+    List<CampaignTopicRateRow> averageRates(@Param("codes") Collection<String> codes,
+                                            @Param("publicId") String excludedPublicId);
 }
