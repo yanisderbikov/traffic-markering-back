@@ -17,15 +17,16 @@ interface CampaignTopicRepo extends JpaRepository<CampaignTopic, String> {
 
     /**
      * Популярность — число запущенных объявлений: черновики не считаем, иначе тематика
-     * попадала бы в топ просто оттого, что её выбрали и бросили. При равенстве базовые
-     * (заведены миграцией, created_at самый ранний) идут раньше добавленных заказчиками.
+     * попадала бы в топ просто оттого, что её выбрали и бросили. При равенстве базовые идут
+     * раньше добавленных заказчиками, в порядке position. Снятые базовые не предлагаем.
      * В LIKE экранируем «!»: обратный слеш Hibernate в нативных запросах путает с кавычкой.
      */
     @Query(value = "select t.* from campaign_topic t "
             + "left join campaign c on c.topic = t.code and c.status <> 'DRAFT' "
-            + "where t.normalized_name like :contains escape '!' "
+            + "where not t.archived and t.normalized_name like :contains escape '!' "
             + "group by t.code "
-            + "order by t.normalized_name like :prefix escape '!' desc, count(c.id) desc, t.created_at, t.name "
+            + "order by t.normalized_name like :prefix escape '!' desc, count(c.id) desc, "
+            + "t.position nulls last, t.created_at, t.name "
             + "limit :limit", nativeQuery = true)
     List<CampaignTopic> search(@Param("contains") String contains,
                                @Param("prefix") String prefix,

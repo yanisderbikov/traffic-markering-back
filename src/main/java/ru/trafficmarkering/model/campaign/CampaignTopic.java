@@ -51,6 +51,14 @@ public class CampaignTopic {
     @Column(name = "created_by")
     private Long createdBy;
 
+    /** Порядок базовой тематики в подсказках; null — тематику добавил заказчик */
+    @Column(name = "position")
+    private Integer position;
+
+    /** Снятая базовая тематика: в подсказках и поиске её нет, но объявления, где она выбрана, её сохраняют */
+    @Column(nullable = false)
+    private boolean archived;
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private Instant createdAt;
