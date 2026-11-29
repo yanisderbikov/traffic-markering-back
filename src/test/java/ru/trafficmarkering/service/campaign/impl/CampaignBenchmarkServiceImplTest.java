@@ -1,6 +1,8 @@
 package ru.trafficmarkering.service.campaign.impl;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import ru.trafficmarkering.dto.campaign.CampaignTopicDTO;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.config.CampaignProperties;
 import ru.trafficmarkering.dto.campaign.CampaignBenchmarkDTO;
@@ -11,12 +13,14 @@ import ru.trafficmarkering.repository.CampaignSegmentStats;
 import ru.trafficmarkering.repository.GetterCampaign;
 import ru.trafficmarkering.service.campaign.CampaignTopicService;
 
+import java.util.Collection;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -29,6 +33,17 @@ class CampaignBenchmarkServiceImplTest {
     private final CampaignProperties campaignProperties = new CampaignProperties();
     private final CampaignBenchmarkServiceImpl service =
             new CampaignBenchmarkServiceImpl(getterCampaign, campaignTopicService, campaignProperties);
+
+    /** Средняя по другим заказчикам здесь не важна — отдаём оценку из справочника как есть. */
+    @BeforeEach
+    void averagesFromDictionary() {
+        when(campaignTopicService.withAverages(any(), any())).thenAnswer(inv -> {
+            Collection<CampaignTopic> topics = inv.getArgument(0);
+            return topics.stream()
+                    .map(t -> new CampaignTopicDTO(t.getCode(), t.getName(), t.getAverageRatePerThousandKopecks(), 0L, null))
+                    .toList();
+        });
+    }
 
     @Test
     void returnsMediansFromLaunchedCampaigns() {
