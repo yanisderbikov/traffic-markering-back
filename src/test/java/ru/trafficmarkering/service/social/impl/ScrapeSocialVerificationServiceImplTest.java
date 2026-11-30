@@ -1,5 +1,7 @@
 package ru.trafficmarkering.service.social.impl;
 
+import org.hibernate.exception.ConstraintViolationException;
+import org.hibernate.exception.DataException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -22,6 +24,7 @@ import ru.trafficmarkering.service.scrape.ScrapeCreatorsException;
 import ru.trafficmarkering.service.scrape.ScrapeProfile;
 import ru.trafficmarkering.service.social.SocialIntegration;
 
+import java.sql.SQLException;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -45,7 +48,7 @@ class ScrapeSocialVerificationServiceImplTest {
     private final GetterSocialAccount getterSocialAccount = mock(GetterSocialAccount.class);
     private final SaverSocialAccount saverSocialAccount = mock(SaverSocialAccount.class);
     private final VerificationCodes codes = new VerificationCodes("test-secret-test-secret-test-secret");
-    private final VerificationRateLimiter rateLimiter = new VerificationRateLimiter();
+    private final VerificationRateLimiter rateLimiter = new VerificationRateLimiter(VerificationRateLimiter.DEFAULT_DAILY_TOTAL);
 
     private final User creator = User.builder().id(2L).name("Креатор").role(Role.CREATOR).build();
     private final String code = codes.codeFor(2L, Platform.TIKTOK, "tt-1");
@@ -97,7 +100,7 @@ class ScrapeSocialVerificationServiceImplTest {
     @Test
     void confirm_concurrentDuplicateReturnsAlreadyLinkedAccount() {
         when(api.profile(Platform.TIKTOK, REF)).thenReturn(profile(code, PUBLIC));
-        when(saverSocialAccount.save(any())).thenThrow(new DataIntegrityViolationException("uq_social_account"));
+        when(saverSocialAccount.save(any())).thenThrow(uniqueViolation());
         when(getterSocialAccount.getByPlatformAndExternalId(Platform.TIKTOK, "tt-1")).thenReturn(
                 Optional.empty(),
                 Optional.of(SocialAccount.builder().user(creator).platform(Platform.TIKTOK).externalId("tt-1")
@@ -112,7 +115,7 @@ class ScrapeSocialVerificationServiceImplTest {
     @Test
     void confirm_concurrentLinkByAnotherCreatorIsConflict() {
         when(api.profile(Platform.TIKTOK, REF)).thenReturn(profile(code, PUBLIC));
-        when(saverSocialAccount.save(any())).thenThrow(new DataIntegrityViolationException("uq_social_account"));
+        when(saverSocialAccount.save(any())).thenThrow(uniqueViolation());
         User other = User.builder().id(99L).role(Role.CREATOR).build();
         when(getterSocialAccount.getByPlatformAndExternalId(Platform.TIKTOK, "tt-1")).thenReturn(
                 Optional.empty(),
@@ -122,6 +125,36 @@ class ScrapeSocialVerificationServiceImplTest {
         assertThatThrownBy(() -> service(true).confirm("tiktok", "creator"))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+    }
+
+    /** Слишком длинный аватар от ScrapeCreators — не гонка: не 409 «обновите страницу», а исходная ошибка. */
+    @Test
+    void confirm_otherIntegrityErrorIsNotTreatedAsConcurrentLink() {
+        when(api.profile(Platform.TIKTOK, REF)).thenReturn(profile(code, PUBLIC));
+        DataIntegrityViolationException tooLong = new DataIntegrityViolationException("could not execute statement",
+                new DataException("could not execute statement",
+                        new SQLException("value too long for type character varying(1024)", "22001")));
+        when(saverSocialAccount.save(any())).thenThrow(tooLong);
+
+        assertThatThrownBy(() -> service(true).confirm("tiktok", "creator")).isSameAs(tooLong);
+        verify(getterSocialAccount, times(1)).getByPlatformAndExternalId(Platform.TIKTOK, "tt-1");
+    }
+
+    /** Уникальность нарушена, а аккаунта так и нет — это не двойной клик: отдаём исходную ошибку, а не вечный 409. */
+    @Test
+    void confirm_uniqueViolationWithoutLinkedAccountRethrows() {
+        when(api.profile(Platform.TIKTOK, REF)).thenReturn(profile(code, PUBLIC));
+        DataIntegrityViolationException duplicate = uniqueViolation();
+        when(saverSocialAccount.save(any())).thenThrow(duplicate);
+
+        assertThatThrownBy(() -> service(true).confirm("tiktok", "creator")).isSameAs(duplicate);
+    }
+
+    private static DataIntegrityViolationException uniqueViolation() {
+        return new DataIntegrityViolationException("could not execute statement",
+                new ConstraintViolationException("could not execute statement",
+                        new SQLException("duplicate key value violates unique constraint", "23505"),
+                        "uq_social_account_platform_method_external"));
     }
 
     @Test
@@ -193,14 +226,14 @@ class ScrapeSocialVerificationServiceImplTest {
     @Test
     void tooManyChecksAreRejectedBeforeScrapeCreators() {
         when(api.profile(Platform.TIKTOK, REF)).thenReturn(profile("просто описание", PUBLIC));
-        for (int i = 0; i < VerificationRateLimiter.PER_MINUTE; i++) {
+        for (int i = 0; i < VerificationRateLimiter.Kind.PROFILE.perMinute; i++) {
             service(true).start("tiktok", "creator");
         }
 
         assertThatThrownBy(() -> service(true).confirm("tiktok", "creator"))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS));
-        verify(api, times(VerificationRateLimiter.PER_MINUTE)).profile(any(), any());
+        verify(api, times(VerificationRateLimiter.Kind.PROFILE.perMinute)).profile(any(), any());
     }
 
     @Test

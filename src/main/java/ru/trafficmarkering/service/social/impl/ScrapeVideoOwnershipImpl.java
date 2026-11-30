@@ -24,6 +24,7 @@ class ScrapeVideoOwnershipImpl implements SocialVideoOwnership {
     private final ScrapeCreatorsApi scrapeCreatorsApi;
     private final GetterSocialAccount getterSocialAccount;
     private final OAuthVideoOwnership oAuthVideoOwnership;
+    private final VerificationRateLimiter rateLimiter;
 
     @Override
     public void requireOwnedBy(User creator, Platform platform, String videoUrl) {
@@ -42,6 +43,9 @@ class ScrapeVideoOwnershipImpl implements SocialVideoOwnership {
                             + " в профиле: ролик должен быть выложен с подключённого аккаунта");
         }
 
+        // Первый платный запрос расчёта и подачи: дальше по той же ссылке идут просмотры и профиль.
+        // Лимит здесь — до любого похода в ScrapeCreators, иначе скрипт с ссылками выжигает кредиты
+        rateLimiter.acquireVideoCheck(creator.getId());
         ScrapeVideo video;
         try {
             video = scrapeCreatorsApi.video(platform, videoUrl);

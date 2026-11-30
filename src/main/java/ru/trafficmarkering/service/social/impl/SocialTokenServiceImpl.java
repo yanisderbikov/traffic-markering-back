@@ -2,7 +2,10 @@ package ru.trafficmarkering.service.social.impl;
 
 import lombok.extern.log4j.Log4j2;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.client.RestClientResponseException;
 import ru.trafficmarkering.model.application.Platform;
 import ru.trafficmarkering.model.social.SocialAccount;
@@ -24,6 +27,12 @@ import java.util.UUID;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
+/**
+ * Живой токен креатора. Чтение идёт в транзакции вызывающего, а обновление токена и пометка
+ * EXPIRED — в своей отдельной транзакции: новый refresh_token фиксируется, даже если расчёт или
+ * подача, внутри которых он понадобился, потом откатятся, а блокировка строки аккаунта держится
+ * только на время запроса к площадке.
+ */
 @Service
 @Log4j2
 class SocialTokenServiceImpl implements SocialTokenService {
@@ -34,20 +43,23 @@ class SocialTokenServiceImpl implements SocialTokenService {
     private final GetterSocialAccount getterSocialAccount;
     private final SaverSocialAccount saverSocialAccount;
     private final TokenCipher tokenCipher;
+    private final TransactionTemplate ownTransaction;
 
     SocialTokenServiceImpl(List<SocialOAuthProvider> providers,
                            GetterSocialAccount getterSocialAccount,
                            SaverSocialAccount saverSocialAccount,
-                           TokenCipher tokenCipher) {
+                           TokenCipher tokenCipher,
+                           PlatformTransactionManager transactionManager) {
         this.providers = providers.stream()
                 .collect(Collectors.toMap(SocialOAuthProvider::platform, Function.identity()));
         this.getterSocialAccount = getterSocialAccount;
         this.saverSocialAccount = saverSocialAccount;
         this.tokenCipher = tokenCipher;
+        this.ownTransaction = new TransactionTemplate(transactionManager);
+        this.ownTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
     }
 
     @Override
-    @Transactional
     public Optional<String> accessToken(Long userId, Platform platform) {
         return getterSocialAccount.getActiveByUserIdAndPlatform(userId, platform)
                 .flatMap(this::liveToken);
@@ -69,26 +81,41 @@ class SocialTokenServiceImpl implements SocialTokenService {
     }
 
     @Override
-    @Transactional
     public void renew(UUID accountId) {
         getterSocialAccount.getById(accountId)
                 .filter(account -> account.getStatus() == SocialAccountStatus.ACTIVE)
                 .ifPresent(this::liveToken);
     }
 
+    /**
+     * Свежий токен отдаём как есть. Остальное — обновление или нерасшифровываемый токен — уходит
+     * в отдельную транзакцию. Найденный аккаунт не меняем: он может жить в контексте транзакции
+     * вызывающего, и её flush не должен перетереть новый токен старым.
+     */
     private Optional<String> liveToken(SocialAccount found) {
-        SocialOAuthProvider provider = providers.get(found.getPlatform());
-        SocialAccount account = found;
-        if (needsRefresh(account, provider)) {
-            // Перечитываем под блокировкой: параллельный запрос мог уже обновить токен, а TikTok
-            // при обновлении выдаёт новый refresh_token, и старый второй раз не примет
-            account = getterSocialAccount.getByIdForUpdate(found.getId())
-                    .filter(locked -> locked.getStatus() == SocialAccountStatus.ACTIVE)
-                    .orElse(null);
-            if (account == null) {
-                return Optional.empty();
+        if (!needsRefresh(found, providers.get(found.getPlatform()))) {
+            try {
+                return Optional.ofNullable(tokenCipher.decrypt(found.getAccessToken()));
+            } catch (Exception e) {
+                log.error("Токен аккаунта {} не расшифровывается", found.getId(), e);
             }
         }
+        Optional<String> token = ownTransaction.execute(status -> refreshLocked(found.getId()));
+        return token != null ? token : Optional.empty();
+    }
+
+    /**
+     * Перечитываем под блокировкой: параллельный запрос мог уже обновить токен, а TikTok
+     * при обновлении выдаёт новый refresh_token, и старый второй раз не примет.
+     */
+    private Optional<String> refreshLocked(UUID accountId) {
+        SocialAccount account = getterSocialAccount.getByIdForUpdate(accountId)
+                .filter(locked -> locked.getStatus() == SocialAccountStatus.ACTIVE)
+                .orElse(null);
+        if (account == null) {
+            return Optional.empty();
+        }
+        SocialOAuthProvider provider = providers.get(account.getPlatform());
 
         String access;
         String refresh;

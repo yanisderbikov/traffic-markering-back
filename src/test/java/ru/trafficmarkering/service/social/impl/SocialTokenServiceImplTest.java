@@ -4,6 +4,10 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionStatus;
+import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.HttpServerErrorException;
 import org.springframework.web.client.ResourceAccessException;
@@ -20,6 +24,7 @@ import ru.trafficmarkering.util.TokenCipher;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -43,12 +48,74 @@ class SocialTokenServiceImplTest {
     private final SocialOAuthProvider tiktok = provider(Platform.TIKTOK, Duration.ofMinutes(5), false);
     private final SocialOAuthProvider instagram = provider(Platform.INSTAGRAM, Duration.ofDays(15), true);
 
+    private final RecordingTransactions transactions = new RecordingTransactions();
+
     private final SocialTokenServiceImpl service = new SocialTokenServiceImpl(
-            List.of(youtube, tiktok, instagram), getterSocialAccount, saverSocialAccount, cipher);
+            List.of(youtube, tiktok, instagram), getterSocialAccount, saverSocialAccount, cipher, transactions);
 
     @BeforeEach
     void setUp() {
-        when(saverSocialAccount.save(any())).thenAnswer(inv -> inv.getArgument(0));
+        when(saverSocialAccount.save(any())).thenAnswer(inv -> {
+            assertThat(transactions.active).as("аккаунт сохраняется в своей транзакции").isTrue();
+            return inv.getArgument(0);
+        });
+    }
+
+    /**
+     * Новый refresh_token фиксируется в своей транзакции: расчёт, внутри которого понадобился токен,
+     * может откатиться с 400, а TikTok старый refresh_token второй раз не примет.
+     */
+    @Test
+    void refreshedTokenIsCommittedInItsOwnTransaction() {
+        SocialAccount account = linked(Platform.TIKTOK, Instant.now().minus(Duration.ofMinutes(1)));
+        when(tiktok.refresh("old-access", "refresh")).thenReturn(Optional.of(
+                new RefreshedToken("new-access", "new-refresh", Instant.now().plus(Duration.ofHours(24)))));
+        when(getterSocialAccount.getByIdForUpdate(account.getId())).thenAnswer(inv -> {
+            assertThat(transactions.active).as("блокировка берётся в своей транзакции").isTrue();
+            return Optional.of(account);
+        });
+
+        Optional<String> token = service.accessToken(USER_ID, Platform.TIKTOK);
+
+        assertThat(token).contains("new-access");
+        assertThat(cipher.decrypt(account.getRefreshToken())).isEqualTo("new-refresh");
+        assertThat(transactions.begun).singleElement().satisfies(definition -> assertThat(
+                definition.getPropagationBehavior()).isEqualTo(TransactionDefinition.PROPAGATION_REQUIRES_NEW));
+        assertThat(transactions.commits).isEqualTo(1);
+        assertThat(transactions.active).isFalse();
+        verify(saverSocialAccount).save(account);
+    }
+
+    /** Живой токен отдаётся без отдельной транзакции и без блокировки строки. */
+    @Test
+    void liveTokenNeedsNoOwnTransactionOrLock() {
+        linked(Platform.YOUTUBE_SHORTS, Instant.now().plus(Duration.ofHours(1)));
+
+        Optional<String> token = service.accessToken(USER_ID, Platform.YOUTUBE_SHORTS);
+
+        assertThat(token).contains("old-access");
+        assertThat(transactions.begun).isEmpty();
+        verify(getterSocialAccount, never()).getByIdForUpdate(any());
+    }
+
+    /** Аккаунт, найденный в транзакции вызывающего, не меняется: её flush не перетрёт новый токен старым. */
+    @Test
+    void accountFromCallerContextIsNotModified() {
+        SocialAccount callerCopy = account(Platform.TIKTOK, Instant.now().minus(Duration.ofMinutes(1)));
+        SocialAccount locked = account(Platform.TIKTOK, callerCopy.getTokenExpiresAt());
+        locked.setId(callerCopy.getId());
+        String callerAccess = callerCopy.getAccessToken();
+        when(getterSocialAccount.getActiveByUserIdAndPlatform(USER_ID, Platform.TIKTOK))
+                .thenReturn(Optional.of(callerCopy));
+        when(getterSocialAccount.getByIdForUpdate(callerCopy.getId())).thenReturn(Optional.of(locked));
+        when(tiktok.refresh("old-access", "refresh")).thenReturn(Optional.of(
+                new RefreshedToken("new-access", "new-refresh", Instant.now().plus(Duration.ofHours(24)))));
+
+        assertThat(service.accessToken(USER_ID, Platform.TIKTOK)).contains("new-access");
+
+        assertThat(callerCopy.getAccessToken()).isEqualTo(callerAccess);
+        assertThat(cipher.decrypt(locked.getAccessToken())).isEqualTo("new-access");
+        verify(saverSocialAccount).save(locked);
     }
 
     /** Google не ответил за 10 секунд: это сбой площадки, а не отзыв доступа — привязка остаётся живой. */
@@ -195,6 +262,32 @@ class SocialTokenServiceImplTest {
                 .status(SocialAccountStatus.ACTIVE)
                 .linkMethod(SocialLinkMethod.OAUTH)
                 .build();
+    }
+
+    /** Учитывает транзакции, которые открывает сервис: какие, сколько зафиксировано, идёт ли сейчас. */
+    private static final class RecordingTransactions implements PlatformTransactionManager {
+
+        private final List<TransactionDefinition> begun = new ArrayList<>();
+        private boolean active;
+        private int commits;
+
+        @Override
+        public TransactionStatus getTransaction(TransactionDefinition definition) {
+            begun.add(definition);
+            active = true;
+            return new SimpleTransactionStatus();
+        }
+
+        @Override
+        public void commit(TransactionStatus status) {
+            active = false;
+            commits++;
+        }
+
+        @Override
+        public void rollback(TransactionStatus status) {
+            active = false;
+        }
     }
 
     private static SocialOAuthProvider provider(Platform platform, Duration margin, boolean renewsOnlyLiveToken) {

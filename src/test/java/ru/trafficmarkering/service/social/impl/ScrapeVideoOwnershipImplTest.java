@@ -23,6 +23,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -34,9 +35,12 @@ class ScrapeVideoOwnershipImplTest {
     private final GetterSocialAccount getterSocialAccount = mock(GetterSocialAccount.class);
     private final OAuthVideoOwnership oAuthVideoOwnership = mock(OAuthVideoOwnership.class);
     private final User creator = User.builder().id(2L).role(Role.CREATOR).build();
+    private final VerificationRateLimiter rateLimiter =
+            new VerificationRateLimiter(VerificationRateLimiter.DEFAULT_DAILY_TOTAL);
 
     private ScrapeVideoOwnershipImpl ownership(boolean scrape) {
-        return new ScrapeVideoOwnershipImpl(new SocialIntegration(scrape), api, getterSocialAccount, oAuthVideoOwnership);
+        return new ScrapeVideoOwnershipImpl(new SocialIntegration(scrape), api, getterSocialAccount,
+                oAuthVideoOwnership, rateLimiter);
     }
 
     @BeforeEach
@@ -90,6 +94,23 @@ class ScrapeVideoOwnershipImplTest {
                     assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
                     assertThat(e.getReason()).contains("ссылку на сам ролик");
                 });
+    }
+
+    /** Расчёт по снимку с произвольными ссылками: скрипт упирается в 429 до ScrapeCreators и кредиты не выжигает. */
+    @Test
+    void tooManyVideoChecksAreRejectedBeforeScrapeCreators() {
+        when(api.video(Platform.INSTAGRAM, URL))
+                .thenReturn(new ScrapeVideo("999", "famous", 10L, null, null, null, null, null));
+        for (int i = 0; i < VerificationRateLimiter.Kind.VIDEO.perMinute; i++) {
+            assertThatThrownBy(() -> ownership(true).requireOwnedBy(creator, Platform.INSTAGRAM, URL))
+                    .isInstanceOfSatisfying(ResponseStatusException.class,
+                            e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
+        }
+
+        assertThatThrownBy(() -> ownership(true).requireOwnedBy(creator, Platform.INSTAGRAM, URL))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS));
+        verify(api, times(VerificationRateLimiter.Kind.VIDEO.perMinute)).video(any(), any());
     }
 
     @Test

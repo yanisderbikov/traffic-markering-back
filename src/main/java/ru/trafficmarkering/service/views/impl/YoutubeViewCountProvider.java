@@ -227,6 +227,12 @@ class YoutubeViewCountProvider implements ViewCountProvider {
         Map<String, Number> values = parseMetricRow(response);
         Number engaged = values.get("engagedViews");
         Number analyticsViews = values.get("views");
+        if (analyticsViews != null && analyticsViews.longValue() <= 0) {
+            // Analytics ещё не посчитал свежий ролик и отдал строку нулей: досмотр 0 % и 0 секунд —
+            // не данные, а лаг отчёта. Удержание неизвестно, антифрод по нему не судит
+            log.debug("Analytics ещё не посчитал ролик YouTube {}, удержание неизвестно", videoId);
+            return metrics;
+        }
         Number duration = values.get("averageViewDuration");
         Number percentage = values.get("averageViewPercentage");
         Number shares = values.get("shares");
@@ -251,9 +257,6 @@ class YoutubeViewCountProvider implements ViewCountProvider {
         }
         if (analyticsViews == null) {
             return engaged.longValue();
-        }
-        if (analyticsViews.longValue() <= 0) {
-            return null;
         }
         long scaled = Math.round((double) total * engaged.longValue() / analyticsViews.longValue());
         return Math.min(total, scaled);

@@ -6,21 +6,33 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.config.FraudProperties;
+import ru.trafficmarkering.model.application.Application;
+import ru.trafficmarkering.model.application.ApplicationStatus;
+import ru.trafficmarkering.model.application.ApplicationViewSnapshot;
 import ru.trafficmarkering.model.application.Platform;
+import ru.trafficmarkering.model.application.ViewSource;
+import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.social.SocialAccount;
 import ru.trafficmarkering.repository.GetterSocialAccount;
+import ru.trafficmarkering.service.fraud.FraudAssessment;
+import ru.trafficmarkering.service.fraud.FraudScorer;
 import ru.trafficmarkering.service.http.JsonHttpClient;
 import ru.trafficmarkering.service.social.SocialTokenService;
+import ru.trafficmarkering.service.views.VideoMetrics;
 import ru.trafficmarkering.service.views.ViewCount;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.contains;
@@ -227,6 +239,58 @@ class YoutubeViewCountProviderTest {
 
         assertEquals(40_000L, count.total());
         assertEquals(26_667L, count.metrics().engagedViews());
+    }
+
+    /**
+     * Shorts выложен несколько часов назад: Data API уже показывает 8 000, а Analytics отдаёт строку нулей.
+     * Досмотр 0 % и 0 секунд — лаг отчёта, а не данные: удержание неизвестно, LOW_RETENTION нет.
+     */
+    @Test
+    void fetchViews_zeroAnalyticsRow_leavesRetentionUnknown() {
+        dataApiReturns(dataItem(VIDEO_ID, OWN_CHANNEL, "8000"));
+        linkAccountWithAnalytics();
+        when(httpClient.getJson(contains("dimensions="), eq(TOKEN), eq("YouTube"))).thenReturn(Map.of());
+        when(httpClient.getJson(contains("engagedViews"), eq(TOKEN), eq("YouTube")))
+                .thenReturn(Map.of(
+                        "columnHeaders", List.of(Map.of("name", "views"), Map.of("name", "engagedViews"),
+                                Map.of("name", "averageViewDuration"), Map.of("name", "averageViewPercentage"),
+                                Map.of("name", "shares")),
+                        "rows", List.of(List.of(0, 0, 0, 0.0, 0))));
+
+        ViewCount count = provider.fetchViews(CREATOR_ID, List.of(VIDEO_URL)).get(VIDEO_URL);
+
+        VideoMetrics metrics = count.metrics();
+        assertEquals(8000L, count.total());
+        assertNull(metrics.engagedViews());
+        assertNull(metrics.avgWatchSeconds());
+        assertNull(metrics.avgViewPercentage());
+        assertNull(metrics.shares());
+
+        Instant now = Instant.now();
+        Campaign campaign = Campaign.builder().id(UUID.randomUUID()).createdAt(now.minus(Duration.ofDays(30))).build();
+        Application application = Application.builder()
+                .id(UUID.randomUUID())
+                .campaign(campaign)
+                .status(ApplicationStatus.IN_PROGRESS)
+                .createdAt(now.minus(Duration.ofDays(1)))
+                .videoPublishedAt(now.minus(Duration.ofHours(6)))
+                .build();
+        ApplicationViewSnapshot snapshot = ApplicationViewSnapshot.builder()
+                .application(application)
+                .capturedAt(now)
+                .views(count.total())
+                .source(ViewSource.YOUTUBE_API)
+                .likes(metrics.likes())
+                .comments(metrics.comments())
+                .shares(metrics.shares())
+                .engagedViews(metrics.engagedViews())
+                .avgWatchSeconds(metrics.avgWatchSeconds())
+                .avgViewPercentage(metrics.avgViewPercentage())
+                .trafficSources(metrics.trafficSources())
+                .build();
+        FraudAssessment assessment = new FraudScorer(new FraudProperties())
+                .assess(application, campaign, List.of(snapshot), null);
+        assertFalse(assessment.has(FraudScorer.LOW_RETENTION));
     }
 
     private void linkAccountWithAnalytics() {
