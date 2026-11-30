@@ -21,6 +21,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -43,6 +44,12 @@ class NotificationTaskRunnerTest {
         return Task.builder().type(TaskType.NOTIFICATION).status(TaskStatus.RUNNING)
                 .payload(json.writeValueAsString(NotificationPayload.builder().chatId(1L).title("t").text("x")
                         .broadcastId(broadcastId).build()))
+                .build();
+    }
+
+    private Task email(String address) throws Exception {
+        return Task.builder().type(TaskType.NOTIFICATION).status(TaskStatus.RUNNING)
+                .payload(json.writeValueAsString(NotificationPayload.builder().email(address).title("t").text("x").build()))
                 .build();
     }
 
@@ -155,6 +162,69 @@ class NotificationTaskRunnerTest {
         verify(sender, times(3)).send(any());
         assertThat(first.getStatus()).isEqualTo(TaskStatus.DONE);
         verify(broadcasts, times(3)).addResults(9L, 1, 0);
+    }
+
+    @Test
+    void mailOutageCostsOneSlowFailurePerPassAndDoesNotHoldTelegram() throws Exception {
+        Task firstMail = email("a@x.ru");
+        Task secondMail = email("b@x.ru");
+        Task telegram = task(null);
+        when(claimer.claimNext(eq(TaskType.NOTIFICATION), any()))
+                .thenReturn(Optional.of(firstMail), Optional.of(secondMail), Optional.of(telegram), Optional.empty());
+        doThrow(new ResourceAccessException("Read timed out")).when(sender).send(argThat(p -> p.getEmail() != null));
+
+        runner.run();
+
+        // почта отказала один раз — второе письмо не ждёт тех же таймаутов, а откладывается без траты попытки
+        verify(sender, times(1)).send(argThat(p -> p.getEmail() != null));
+        assertThat(firstMail.getStatus()).isEqualTo(TaskStatus.NEW);
+        assertThat(firstMail.getAttempts()).isEqualTo(1);
+        assertThat(secondMail.getStatus()).isEqualTo(TaskStatus.NEW);
+        assertThat(secondMail.getAttempts()).isZero();
+        assertThat(secondMail.getNextRunAt()).isAfter(Instant.now().plusSeconds(50));
+        // Telegram за лежащей почтой не стоит
+        assertThat(telegram.getStatus()).isEqualTo(TaskStatus.DONE);
+    }
+
+    @Test
+    void telegramOutageDoesNotHoldMail() throws Exception {
+        Task first = task(null);
+        Task second = task(null);
+        Task mail = email("a@x.ru");
+        when(claimer.claimNext(eq(TaskType.NOTIFICATION), any()))
+                .thenReturn(Optional.of(first), Optional.of(second), Optional.of(mail), Optional.empty());
+        doThrow(new TelegramException(0, "Telegram недоступен: timeout")).when(sender).send(argThat(p -> p.getChatId() != null));
+
+        runner.run();
+
+        verify(sender, times(1)).send(argThat(p -> p.getChatId() != null));
+        assertThat(first.getAttempts()).isEqualTo(1);
+        assertThat(second.getStatus()).isEqualTo(TaskStatus.NEW);
+        assertThat(second.getAttempts()).isZero();
+        assertThat(mail.getStatus()).isEqualTo(TaskStatus.DONE);
+    }
+
+    @Test
+    void permanentFailureDoesNotPauseChannel() throws Exception {
+        Task rejected = email("bad");
+        Task next = email("ok@x.ru");
+        when(claimer.claimNext(eq(TaskType.NOTIFICATION), any())).thenReturn(Optional.of(rejected), Optional.of(next), Optional.empty());
+        doThrow(new EmailSendException(422, "HTTP 422")).doNothing().when(sender).send(any());
+
+        runner.run();
+
+        assertThat(rejected.getStatus()).isEqualTo(TaskStatus.FAILED);
+        assertThat(next.getStatus()).isEqualTo(TaskStatus.DONE);
+    }
+
+    @Test
+    void stoppedRunnerTakesNothingNew() {
+        runner.stop();
+
+        runner.run();
+
+        verify(claimer, never()).claimNext(eq(TaskType.NOTIFICATION), any());
+        verify(sender, never()).send(any());
     }
 
     @Test

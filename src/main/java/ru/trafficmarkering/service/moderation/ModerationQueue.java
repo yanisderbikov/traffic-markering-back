@@ -224,10 +224,12 @@ public class ModerationQueue {
     Optional<Claim> claim(Long moderatorId, Instant now) {
         return tx.execute(status -> {
             Moderator moderator = moderators.findById(moderatorId).orElse(null);
-            if (moderator == null || !moderator.available(now)) {
+            // Без Telegram ID не проверить, что ролик не его собственный; на деле его нет только без чата —
+            // а тогда менеджер и так недоступен
+            if (moderator == null || !moderator.available(now) || moderator.getTelegramId() == null) {
                 return Optional.<Claim>empty();
             }
-            Optional<UUID> next = assignments.lockNextApplication(moderatorId);
+            Optional<UUID> next = assignments.lockNextApplication(moderatorId, moderator.getTelegramId());
             if (next.isEmpty()) {
                 return Optional.<Claim>empty();
             }

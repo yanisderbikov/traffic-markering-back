@@ -197,4 +197,25 @@ class ModerationQueueDecideTest {
         verify(client, never()).deleteMessage(anyLong(), anyLong());
         verify(client, never()).sendMessage(anyLong(), anyString(), any(), any());
     }
+
+    @Test
+    void dispatcherLooksUpVideoByModeratorTelegramSoOwnVideoIsSkipped() {
+        when(moderators.findById(1L)).thenReturn(Optional.of(moderator));
+        when(assignments.lockNextApplication(1L, TELEGRAM_ID)).thenReturn(Optional.empty());
+
+        assertThat(queue.claim(1L, Instant.now())).isEmpty();
+
+        // по Telegram ID запрос отсекает ролики креатора — того же человека
+        verify(assignments).lockNextApplication(1L, TELEGRAM_ID);
+    }
+
+    @Test
+    void moderatorWithoutTelegramIdGetsNoVideo() {
+        moderator.setTelegramId(null);
+        when(moderators.findById(1L)).thenReturn(Optional.of(moderator));
+
+        assertThat(queue.claim(1L, Instant.now())).isEmpty();
+
+        verify(assignments, never()).lockNextApplication(anyLong(), anyLong());
+    }
 }

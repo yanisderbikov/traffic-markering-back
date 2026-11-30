@@ -37,30 +37,36 @@ public abstract class AbstractRunnableTask {
             // По одной: каждая закреплена за этим экземпляром только на время своей обработки
             for (int i = 0; i < batchSize; i++) {
                 Optional<Task> task = queue.claim(type());
-                if (task.isEmpty()) {
+                if (task.isEmpty() || !runOne(task.get())) {
                     return;
                 }
-                runOne(task.get());
             }
         } catch (Exception e) {
             log.error("Сбой очереди тасок {}", type(), e);
         }
     }
 
-    private void runOne(Task task) {
+    /**
+     * false — временный сбой (сервис лежит): остаток пачки ждёт следующего прохода. Иначе каждая задача пачки
+     * ждала бы тех же таймаутов, держа поток общего пула {@code @Scheduled}.
+     */
+    private boolean runOne(Task task) {
         try {
             process(task);
         } catch (Exception e) {
             if (!temporary(e)) {
                 log.error("Ошибка во время исполнения таски {}", task.getId(), e);
                 queue.fail(task, e.getMessage());
-            } else if (queue.retryLater(task, e.getMessage())) {
+                return true;
+            }
+            if (queue.retryLater(task, e.getMessage())) {
                 log.warn("Таска {} не выполнена, повторим позже (попытка {}): {}", task.getId(), task.getAttempts(), e.getMessage());
             } else {
                 log.error("Таска {} не выполнена за {} попыток", task.getId(), task.getAttempts(), e);
             }
-            return;
+            return false;
         }
         queue.done(task);
+        return true;
     }
 }

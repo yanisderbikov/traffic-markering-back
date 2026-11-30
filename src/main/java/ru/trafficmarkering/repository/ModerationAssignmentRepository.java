@@ -73,6 +73,8 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
     /**
      * Следующий ролик для менеджера: на модерации и ни у кого сейчас не висит. Первыми — те, что этот
      * менеджер ещё не видел (пропущенное уходит другим), дальше — по времени подачи.
+     * Свой ролик менеджеру не выдаём: креатор — тот же человек в Telegram (учётка заведена через бота,
+     * логин «tg:&lt;id&gt;», или к ней привязан этот Telegram), иначе он одобрил бы себя сам без независимой проверки.
      * SKIP LOCKED — два диспетчера (например, во время деплоя) не возьмут один ролик.
      */
     @Query(value = """
@@ -80,13 +82,17 @@ public interface ModerationAssignmentRepository extends JpaRepository<Moderation
             WHERE a.status = 'PENDING'
               AND NOT EXISTS (SELECT 1 FROM moderation_assignment m
                               WHERE m.application_id = a.id AND m.status = 'ACTIVE')
+              AND NOT EXISTS (SELECT 1 FROM studio_profile sp
+                              WHERE sp.user_id = a.creator_id AND sp.telegram_id = :telegramId)
+              AND NOT EXISTS (SELECT 1 FROM users u
+                              WHERE u.id = a.creator_id AND u.username = 'tg:' || CAST(:telegramId AS TEXT))
             ORDER BY (SELECT count(*) FROM moderation_assignment m
                       WHERE m.application_id = a.id AND m.moderator_id = :moderatorId) ASC,
                      COALESCE(a.submitted_at, a.created_at) ASC
             LIMIT 1
             FOR UPDATE OF a SKIP LOCKED
             """, nativeQuery = true)
-    Optional<UUID> lockNextApplication(@Param("moderatorId") Long moderatorId);
+    Optional<UUID> lockNextApplication(@Param("moderatorId") Long moderatorId, @Param("telegramId") long telegramId);
 
     @Query(value = "SELECT count(*) FROM application a WHERE a.status = 'PENDING' AND NOT EXISTS "
             + "(SELECT 1 FROM moderation_assignment m WHERE m.application_id = a.id AND m.status = 'ACTIVE')",

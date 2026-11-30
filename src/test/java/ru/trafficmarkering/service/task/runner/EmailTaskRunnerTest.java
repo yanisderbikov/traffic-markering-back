@@ -3,6 +3,7 @@ package ru.trafficmarkering.service.task.runner;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.junit.jupiter.api.Test;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.web.client.ResourceAccessException;
 import ru.trafficmarkering.dto.email.EmailTaskPayload;
 import ru.trafficmarkering.model.task.Task;
 import ru.trafficmarkering.model.task.TaskStatus;
@@ -55,6 +56,36 @@ class EmailTaskRunnerTest {
         verify(email, times(2)).sendEmail("a@x.ru", "Тема", "<p>Привет</p>");
         assertThat(first.getStatus()).isEqualTo(TaskStatus.DONE);
         assertThat(second.getStatus()).isEqualTo(TaskStatus.DONE);
+    }
+
+    @Test
+    void mailServiceOutageStopsBatch() throws Exception {
+        ReflectionTestUtils.setField(runner, "batchSize", 5);
+        Task first = task();
+        when(claimer.claimNext(eq(TaskType.EMAIL), any())).thenReturn(Optional.of(first), Optional.of(task()));
+        doThrow(new ResourceAccessException("Read timed out")).when(email).sendEmail(anyString(), anyString(), anyString());
+
+        runner.runBatch();
+
+        // остальные письма пачки не ждут тех же таймаутов — следующий проход
+        verify(claimer, times(1)).claimNext(eq(TaskType.EMAIL), any());
+        verify(email, times(1)).sendEmail(anyString(), anyString(), anyString());
+        assertThat(first.getStatus()).isEqualTo(TaskStatus.NEW);
+        assertThat(first.getAttempts()).isEqualTo(1);
+    }
+
+    @Test
+    void rejectedLetterDoesNotStopBatch() throws Exception {
+        ReflectionTestUtils.setField(runner, "batchSize", 5);
+        Task rejected = task();
+        Task next = task();
+        when(claimer.claimNext(eq(TaskType.EMAIL), any())).thenReturn(Optional.of(rejected), Optional.of(next), Optional.empty());
+        doThrow(new EmailSendException(400, "HTTP 400")).doNothing().when(email).sendEmail(anyString(), anyString(), anyString());
+
+        runner.runBatch();
+
+        assertThat(rejected.getStatus()).isEqualTo(TaskStatus.FAILED);
+        assertThat(next.getStatus()).isEqualTo(TaskStatus.DONE);
     }
 
     @Test
