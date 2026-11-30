@@ -300,11 +300,11 @@ class WalletServiceImplTest {
 
         service.operations(1L, WalletTransactionType.TOP_UP, WalletTransactionStatus.SENT, null, 50);
 
-        // Без фильтров журнал всё равно не поднимается целиком: страница по умолчанию
+        // Без limit — весь журнал, как ждёт текущий фронт; фильтры всё равно уходят в базу
         ArgumentCaptor<WalletTransactionFilter> filters = ArgumentCaptor.forClass(WalletTransactionFilter.class);
         verify(getterWalletTransaction, times(2)).search(filters.capture());
         assertThat(filters.getAllValues().get(0)).isEqualTo(new WalletTransactionFilter(null, null, null, null, null,
-                WalletServiceImpl.OPERATIONS_DEFAULT_LIMIT));
+                null));
         assertThat(filters.getAllValues().get(1)).isEqualTo(new WalletTransactionFilter(1L,
                 WalletTransactionType.TOP_UP, WalletTransactionStatus.SENT, null, null, 50));
         verify(getterWalletTransaction, never()).getAllWithDetails();

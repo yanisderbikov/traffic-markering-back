@@ -1,5 +1,6 @@
 package ru.trafficmarkering.service.auth.impl;
 
+import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -24,6 +25,7 @@ import java.util.function.Supplier;
  * Счётчики в памяти инстанса: рестарт их обнуляет, при нескольких репликах у каждой свои.
  */
 @Component
+@Log4j2
 class AuthRateLimiter {
 
     static final Duration WINDOW = Duration.ofHours(1);
@@ -80,6 +82,9 @@ class AuthRateLimiter {
         Instant now = clock.instant();
         Duration ipWait = perIp.tryAcquire(ip, now);
         if (ipWait != null) {
+            // Видно в логе, если «адрес клиента» на деле общий: например, BACKEND_URL гейтвея смотрит на публичный
+            // адрес бэка, и все запросы приходят с egress-IP прокси — тогда лимит по адресу отказывает всем
+            log.warn("Вход по почте: лимит по адресу {} выбран", ip);
             throw tooMany(ipMessage.apply(minutes(ipWait)));
         }
         String pair = ip + ' ' + email;

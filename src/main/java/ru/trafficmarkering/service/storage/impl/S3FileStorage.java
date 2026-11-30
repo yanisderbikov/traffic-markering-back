@@ -39,6 +39,14 @@ class S3FileStorage implements FileStorage {
             Map.entry(".avif", "image/avif"),
             Map.entry(".heic", "image/heic"),
             Map.entry(".heif", "image/heif"),
+            // Те же инертные медиа, что CampaignMaterial.opensInBrowser считает открываемыми: иначе кнопка
+            // «Открыть» у материала скачивала бы файл (раньше .bmp открывался во вкладке)
+            Map.entry(".bmp", "image/bmp"),
+            Map.entry(".tif", "image/tiff"),
+            Map.entry(".tiff", "image/tiff"),
+            Map.entry(".3gp", "video/3gpp"),
+            Map.entry(".flac", "audio/flac"),
+            Map.entry(".aac", "audio/aac"),
             Map.entry(".mp4", "video/mp4"),
             Map.entry(".m4v", "video/mp4"),
             Map.entry(".mov", "video/quicktime"),

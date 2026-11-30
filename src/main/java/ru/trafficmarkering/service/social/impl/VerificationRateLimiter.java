@@ -101,7 +101,8 @@ class VerificationRateLimiter {
             keep(key, recent);
             if (!dailyTotalReported) {
                 dailyTotalReported = true;
-                log.error("Исчерпан общий суточный лимит проверок ScrapeCreators ({}): проверки приостановлены у всех",
+                log.error("Исчерпан общий суточный лимит платных проверок ({}): проверки приостановлены у всех; "
+                                + "поднять — SCRAPE_DAILY_CHECK_LIMIT (social.scrape.daily-check-limit)",
                         dailyTotal);
             }
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,

@@ -64,7 +64,7 @@ class EarningsServiceImpl implements EarningsService {
      * USDT — порядка доллара и больше: заявки на копейки и рубли только нагружают финансиста и сжигают комиссию.
      * Ниже {@link AmountLimits#MIN_KOPECKS} не опускается.
      */
-    @Value("${earnings.min-payout-kopecks:50000}")
+    @Value("${earnings.min-payout-kopecks:100}")
     private long minPayoutKopecks;
 
     @Override

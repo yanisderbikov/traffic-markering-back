@@ -143,6 +143,28 @@ class ApplicationServiceImplTest {
     }
 
     @Test
+    void apply_rejectsNewTakeWhenBudgetIsExhaustedButReturnsExistingDraft() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        campaign.setSpentKopecks(campaign.getBudgetKopecks());
+        when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
+        when(getterCampaign.getById(campaign.getId())).thenReturn(Optional.of(campaign));
+        when(getterCreatorProfile.getByUserId(creator.getId())).thenReturn(Optional.empty());
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.apply(request(campaign, YOUTUBE_URL)));
+        assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
+        assertTrue(error.getReason().contains("Бюджет объявления исчерпан"));
+        verify(saverApplication, never()).save(any());
+
+        // Уже взятый в работу отклик отдаётся как раньше: креатор доснимет и подаст его
+        Application draft = Application.builder().id(UUID.randomUUID()).publicId("AP000001").campaign(campaign)
+                .creator(creator).status(ApplicationStatus.IN_PROGRESS).build();
+        when(getterApplication.getInProgress(campaign.getId(), creator.getId())).thenReturn(Optional.of(draft));
+        assertEquals("AP000001", service.apply(request(campaign, null)).publicId());
+        verify(saverApplication, never()).save(any());
+    }
+
+    @Test
     void apply_rejectsWhenOfferHasNotStarted() {
         Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
         campaign.setStartsAt(Instant.now().plus(1, ChronoUnit.DAYS));

@@ -122,6 +122,26 @@ class ScrapeVideoOwnershipImplTest {
     }
 
     @Test
+    void oauthYoutubeCheckIsRateLimitedOtherPlatformsAreNot() {
+        String shorts = "https://www.youtube.com/shorts/abcdefghijk";
+        int perMinute = VerificationRateLimiter.Kind.VIDEO.perMinute;
+        for (int i = 0; i < perMinute; i++) {
+            ownership(false).requireOwnedBy(creator, Platform.YOUTUBE_SHORTS, shorts);
+        }
+        assertThatThrownBy(() -> ownership(false).requireOwnedBy(creator, Platform.YOUTUBE_SHORTS, shorts))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS));
+        // Квота YouTube тратится только на допущенные проверки
+        verify(oAuthVideoOwnership, times(perMinute)).requireOwnedBy(creator, Platform.YOUTUBE_SHORTS, shorts);
+
+        // TikTok и Instagram в OAuth-режиме в сеть при проверке не ходят — лимит их не трогает
+        for (int i = 0; i < perMinute + 5; i++) {
+            ownership(false).requireOwnedBy(creator, Platform.INSTAGRAM, URL);
+        }
+        verify(oAuthVideoOwnership, times(perMinute + 5)).requireOwnedBy(creator, Platform.INSTAGRAM, URL);
+    }
+
+    @Test
     void scrapeModeDoesNotUseOAuthCheck() {
         when(api.video(Platform.INSTAGRAM, URL))
                 .thenReturn(new ScrapeVideo("111", "first", 10L, null, null, null, null, null));

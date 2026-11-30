@@ -124,7 +124,10 @@ class WalletTransactionManager implements GetterWalletTransaction, SaverWalletTr
         try {
             TypedQuery<WalletTransaction> query = entityManager.createQuery(jpql.toString(), WalletTransaction.class);
             params.forEach(query::setParameter);
-            return query.setMaxResults(filter.limit()).getResultList();
+            if (filter.limit() != null) {
+                query.setMaxResults(filter.limit());
+            }
+            return query.getResultList();
         } catch (Exception e) {
             log.error(e);
             throw new RuntimeException("Database exception", e);

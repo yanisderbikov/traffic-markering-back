@@ -29,6 +29,11 @@ class ScrapeVideoOwnershipImpl implements SocialVideoOwnership {
     @Override
     public void requireOwnedBy(User creator, Platform platform, String videoUrl) {
         if (!socialIntegration.scrape()) {
+            // В OAuth-режиме сетевой шаг один — videos.list YouTube по общему ключу приложения. Без лимита скрипт
+            // с чужими Shorts выбирает дневную квоту проекта, и съём просмотров YouTube встаёт у всех
+            if (platform == Platform.YOUTUBE_SHORTS) {
+                rateLimiter.acquireVideoCheck(creator.getId());
+            }
             oAuthVideoOwnership.requireOwnedBy(creator, platform, videoUrl);
             return;
         }

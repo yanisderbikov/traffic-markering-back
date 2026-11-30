@@ -112,6 +112,13 @@ class ApplicationServiceImpl implements ApplicationService {
             }
         }
         requireVideoLimitNotReached(campaign, creator);
+        // Новый отклик на объявление без остатка бюджета — работа бесплатно: начисление будет 0. Доска такие
+        // объявления уже не показывает и карточка отдаёт acceptingApplications=false, но вкладка, открытая раньше,
+        // или прямой вызов API оффер брали. Уже взятый в работу отклик (выше) по-прежнему возвращается
+        if (campaign.remainingKopecks() <= 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Бюджет объявления исчерпан — новые отклики не принимаются");
+        }
 
         Application application = Application.builder()
                 .publicId(PublicIdGenerator.generateUnique(getterApplication::existsByPublicId))

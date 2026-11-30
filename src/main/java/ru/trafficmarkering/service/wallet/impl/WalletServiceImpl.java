@@ -46,8 +46,7 @@ class WalletServiceImpl implements WalletService {
 
     private static final Set<Role> CUSTOMER_WALLET_ROLES = EnumSet.of(Role.CUSTOMER, Role.ADMIN, Role.SUPER_ADMIN);
 
-    /** Страница журнала финансиста: сколько строк отдавать без limit и сколько можно попросить за раз */
-    static final int OPERATIONS_DEFAULT_LIMIT = 500;
+    /** Сколько строк журнала финансиста можно попросить за раз */
     static final int OPERATIONS_MAX_LIMIT = 2000;
 
     private final WalletLedger ledger;
@@ -189,8 +188,9 @@ class WalletServiceImpl implements WalletService {
     public List<OperationRowDTO> operations(Long userId, WalletTransactionType type, WalletTransactionStatus status,
                                             String before, Integer limit) {
         currentUserService.require(Role.FINANCE_MANAGER);
-        int size = limit != null ? limit : OPERATIONS_DEFAULT_LIMIT;
-        if (size < 1 || size > OPERATIONS_MAX_LIMIT) {
+        // Без limit — весь журнал, как раньше: текущий фронт фильтрует и ищет у себя и молча потерял бы строки
+        // старше страницы. Постраничный режим включается, когда фронт начнёт передавать limit и before
+        if (limit != null && (limit < 1 || limit > OPERATIONS_MAX_LIMIT)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "limit — от 1 до " + OPERATIONS_MAX_LIMIT + " строк");
         }
@@ -200,10 +200,9 @@ class WalletServiceImpl implements WalletService {
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
                             "before: операция " + before.trim() + " не найдена"));
         }
-        // Все фильтры и размер страницы — в одном запросе к базе: журнал растёт с каждым ночным начислением,
-        // и поднимать его целиком на каждое открытие вкладки нельзя
+        // Все фильтры и размер страницы — в одном запросе к базе, а не фильтр всего журнала в памяти
         return operationReader.rows(getterWalletTransaction.search(new WalletTransactionFilter(userId, type, status,
-                cursor != null ? cursor.getCreatedAt() : null, cursor != null ? cursor.getId() : null, size)));
+                cursor != null ? cursor.getCreatedAt() : null, cursor != null ? cursor.getId() : null, limit)));
     }
 
     @Override
