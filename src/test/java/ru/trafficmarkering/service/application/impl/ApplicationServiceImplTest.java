@@ -13,7 +13,9 @@ import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.application.ApplicationStatus;
 import ru.trafficmarkering.model.application.Platform;
 import ru.trafficmarkering.model.campaign.Campaign;
+import ru.trafficmarkering.model.campaign.CampaignContentRate;
 import ru.trafficmarkering.model.campaign.CampaignStatus;
+import ru.trafficmarkering.model.fraud.FraudFlag;
 import ru.trafficmarkering.model.social.SocialAccount;
 import ru.trafficmarkering.repository.ApplicationDeleter;
 import ru.trafficmarkering.repository.GetterApplication;
@@ -33,7 +35,9 @@ import ru.trafficmarkering.service.social.SocialVideoOwnership;
 
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.EnumSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -386,6 +390,156 @@ class ApplicationServiceImplTest {
 
         assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
         verify(saverApplication, never()).save(any());
+    }
+
+    @Test
+    void updateStatus_refusesRejectingVideoAlreadyCreditedToCreator() {
+        // Зачисленное не списывается: отклонение оплаченного ролика вернуло бы заказчику уже выплаченные деньги
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        Application application = pending(campaign);
+        application.setStatus(ApplicationStatus.APPROVED);
+        application.setCreditedKopecks(5_000_00L);
+        when(currentUserService.require(Role.CUSTOMER)).thenReturn(customer);
+        when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.updateStatus(application.getId(),
+                        new ApplicationStatusUpdateRequestDTO(ApplicationStatus.REJECTED, "Передумали")));
+
+        assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
+        assertEquals(ApplicationStatus.APPROVED, application.getStatus());
+        verify(saverApplication, never()).save(any());
+        verify(campaignAccrualService, never()).recalculate(any(Campaign.class));
+    }
+
+    @Test
+    void updateStatus_rejectsApprovedVideoWhileNothingCredited() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        Application application = pending(campaign);
+        application.setStatus(ApplicationStatus.COMPLETED);
+        when(currentUserService.require(Role.CUSTOMER)).thenReturn(customer);
+        when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
+
+        ApplicationDTO result = service.updateStatus(application.getId(),
+                new ApplicationStatusUpdateRequestDTO(ApplicationStatus.REJECTED, "Ролик удалён с площадки"));
+
+        assertEquals("REJECTED", result.status());
+        verify(campaignAccrualService).recalculate(campaign);
+    }
+
+    @Test
+    void updateStatus_rejectionIsFinalForCustomer() {
+        // Ключ отклонённого ролика свободен: вернуть отклик в оплату значило бы обойти проверку дублей и лимит
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        Application application = pending(campaign);
+        application.setStatus(ApplicationStatus.REJECTED);
+        when(currentUserService.require(Role.CUSTOMER)).thenReturn(customer);
+        when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
+
+        for (ApplicationStatus next : List.of(ApplicationStatus.APPROVED, ApplicationStatus.COMPLETED,
+                ApplicationStatus.REJECTED)) {
+            ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                    () -> service.updateStatus(application.getId(),
+                            new ApplicationStatusUpdateRequestDTO(next, "Ещё раз")));
+            assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
+        }
+        assertEquals(ApplicationStatus.REJECTED, application.getStatus());
+        verify(saverApplication, never()).save(any());
+    }
+
+    @Test
+    void updateStatus_hidesModeratorFromCustomer() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        Application application = pending(campaign);
+        when(currentUserService.require(Role.CUSTOMER)).thenReturn(customer);
+        when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
+
+        ApplicationDTO result = service.updateStatus(application.getId(),
+                new ApplicationStatusUpdateRequestDTO(ApplicationStatus.APPROVED, null));
+
+        assertEquals("APPROVED", result.status());
+        assertNull(result.moderatedByName());
+    }
+
+    @Test
+    void attachVideo_freezesCampaignRateWithoutContentTopics() {
+        // Ставка фиксируется при подаче: правка объявления потом не меняет оплату поданного ролика
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        Application application = inProgress(campaign);
+        readyToAttach(application);
+
+        service.attachVideo(application.getId(), ApplicationVideoRequestDTO.builder().videoUrl(YOUTUBE_URL).build());
+
+        assertEquals(350_00L, application.getBaseRateKopecks());
+        campaign.setRatePerThousandKopecks(1L);
+        assertEquals(350_00L, application.rateFor(campaign));
+    }
+
+    @Test
+    void attachVideo_keepsContentTopicRate() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        campaign.setContentRates(new ArrayList<>(List.of(new CampaignContentRate("Юмор", 150_00L, null))));
+        Application application = inProgress(campaign);
+        readyToAttach(application);
+
+        service.attachVideo(application.getId(), ApplicationVideoRequestDTO.builder()
+                .videoUrl(YOUTUBE_URL).contentTopic("юмор").build());
+
+        assertEquals(150_00L, application.getBaseRateKopecks());
+        assertEquals("Юмор", application.getContentTopic());
+    }
+
+    @Test
+    void attachVideo_hidesFraudDetailsFromCreator() {
+        // Замер при подаче сразу прогоняет антифрод: баллы и правила — подсказка, как его обойти
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        Application application = inProgress(campaign);
+        readyToAttach(application);
+        when(viewsSyncService.captureNow(application.getId())).thenAnswer(invocation -> {
+            application.setFraudScore(65);
+            application.setFraudFlags(List.of(new FraudFlag("VIEWS_SPIKE", "Скачок просмотров", 40, "x10 за час")));
+            return null;
+        });
+
+        ApplicationDTO result = service.attachVideo(application.getId(),
+                ApplicationVideoRequestDTO.builder().videoUrl(YOUTUBE_URL).build());
+
+        assertNull(result.fraudScore());
+        assertTrue(result.fraudFlags().isEmpty());
+        assertEquals("CLEAN", result.fraudStatus());
+    }
+
+    @Test
+    void apply_hidesFraudDetailsFromCreator() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
+        when(getterCampaign.getById(campaign.getId())).thenReturn(Optional.of(campaign));
+        when(getterSocialAccount.getActiveByUserIdAndPlatform(creator.getId(), Platform.YOUTUBE_SHORTS))
+                .thenReturn(Optional.of(new SocialAccount()));
+        when(getterApplication.getActiveByVideoKey(anyString())).thenReturn(Optional.empty());
+        when(getterApplication.existsByPublicId(anyString())).thenReturn(false);
+        when(getterCreatorProfile.getByUserId(creator.getId())).thenReturn(Optional.empty());
+        when(saverApplication.save(any())).thenAnswer(invocation -> {
+            Application saved = invocation.getArgument(0);
+            saved.setFraudScore(65);
+            saved.setFraudFlags(List.of(new FraudFlag("VIEWS_SPIKE", "Скачок просмотров", 40, "x10 за час")));
+            return saved;
+        });
+
+        ApplicationDTO result = service.apply(request(campaign, YOUTUBE_URL));
+
+        assertNull(result.fraudScore());
+        assertTrue(result.fraudFlags().isEmpty());
+        assertEquals(350_00L, result.ratePerThousandKopecks());
+    }
+
+    private void readyToAttach(Application application) {
+        when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
+        when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
+        when(getterSocialAccount.getActiveByUserIdAndPlatform(creator.getId(), Platform.YOUTUBE_SHORTS))
+                .thenReturn(Optional.of(new SocialAccount()));
+        when(getterApplication.getActiveByVideoKey(anyString())).thenReturn(Optional.empty());
+        when(getterCreatorProfile.getByUserId(creator.getId())).thenReturn(Optional.empty());
     }
 
     private Application pending(Campaign campaign) {
