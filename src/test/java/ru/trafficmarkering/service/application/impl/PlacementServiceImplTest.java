@@ -6,7 +6,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.config.CommissionProperties;
 import ru.trafficmarkering.config.FraudProperties;
+import ru.trafficmarkering.dto.application.ApplicationDTO;
 import ru.trafficmarkering.dto.placement.PlacementDecisionRequestDTO;
+import ru.trafficmarkering.dto.placement.PlacementProofRequestDTO;
 import ru.trafficmarkering.dto.placement.SnapshotQuoteDTO;
 import ru.trafficmarkering.dto.placement.SnapshotQuoteRequestDTO;
 import ru.trafficmarkering.dto.placement.SnapshotSubmitRequestDTO;
@@ -29,6 +31,7 @@ import ru.trafficmarkering.repository.GetterApplication;
 import ru.trafficmarkering.repository.GetterCreatorProfile;
 import ru.trafficmarkering.repository.GetterViewSnapshot;
 import ru.trafficmarkering.repository.SaverApplication;
+import ru.trafficmarkering.repository.ViewSnapshotDeleter;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
@@ -51,17 +54,24 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class PlacementServiceImplTest {
 
     private static final String VIDEO = "https://www.youtube.com/shorts/dQw4w9WgXcQ";
+    private static final String OTHER_VIDEO = "https://www.youtube.com/shorts/oHg5SJYRHA0";
+    private static final VideoChecks.Video IDENTIFIED =
+            new VideoChecks.Video(Platform.YOUTUBE_SHORTS, VIDEO, "YOUTUBE_SHORTS:dQw4w9WgXcQ");
+    private static final VideoChecks.Video OTHER_IDENTIFIED =
+            new VideoChecks.Video(Platform.YOUTUBE_SHORTS, OTHER_VIDEO, "YOUTUBE_SHORTS:oHg5SJYRHA0");
 
     private final GetterApplication getterApplication = mock(GetterApplication.class);
     private final SaverApplication saverApplication = mock(SaverApplication.class);
     private final GetterCreatorProfile getterCreatorProfile = mock(GetterCreatorProfile.class);
     private final GetterViewSnapshot getterViewSnapshot = mock(GetterViewSnapshot.class);
+    private final ViewSnapshotDeleter viewSnapshotDeleter = mock(ViewSnapshotDeleter.class);
     private final CurrentUserService currentUserService = mock(CurrentUserService.class);
     private final CreatorTrustService creatorTrustService = mock(CreatorTrustService.class);
     private final VideoChecks videoChecks = mock(VideoChecks.class);
@@ -72,13 +82,15 @@ class PlacementServiceImplTest {
     private final PlacementFinalizer placementFinalizer = mock(PlacementFinalizer.class);
 
     private final PlacementServiceImpl service = new PlacementServiceImpl(getterApplication, saverApplication,
-            getterCreatorProfile, getterViewSnapshot, currentUserService, creatorTrustService, new FraudProperties(),
+            getterCreatorProfile, getterViewSnapshot, viewSnapshotDeleter, currentUserService, creatorTrustService,
+            new FraudProperties(),
             new CommissionProperties(), videoChecks, profileLinkChecker, new PlacementDtos(mock(FileStorage.class)),
             viewsSyncService, campaignAccrualService, notifications, placementFinalizer);
 
     private final User customer = User.builder().id(1L).name("Заказчик").role(Role.CUSTOMER).build();
     private final User creator = User.builder().id(2L).name("Креатор").role(Role.CREATOR).build();
     private final User stranger = User.builder().id(9L).name("Чужой").role(Role.CUSTOMER).build();
+    private final User admin = User.builder().id(7L).name("Модератор Иван").role(Role.ADMIN).build();
 
     private Campaign campaign;
     private Application work;
@@ -115,13 +127,16 @@ class PlacementServiceImplTest {
         when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
         when(creatorTrustService.levelOf(any())).thenReturn(TrustLevel.TRUSTED);
         when(getterCreatorProfile.getByUserId(any())).thenReturn(Optional.empty());
+        when(videoChecks.identify(VIDEO)).thenReturn(IDENTIFIED);
+        when(videoChecks.identify(OTHER_VIDEO)).thenReturn(OTHER_IDENTIFIED);
         doAnswer(invocation -> {
             Application application = invocation.getArgument(0);
-            application.setPlatform(Platform.YOUTUBE_SHORTS);
-            application.setVideoUrl(VIDEO);
-            application.setVideoKey("YOUTUBE_SHORTS:dQw4w9WgXcQ");
+            VideoChecks.Video video = invocation.getArgument(3);
+            application.setPlatform(video.platform());
+            application.setVideoUrl(video.url());
+            application.setVideoKey(video.key());
             return null;
-        }).when(videoChecks).attach(any(), any(), any(), any(String.class));
+        }).when(videoChecks).attach(any(), any(), any(), any(VideoChecks.Video.class));
     }
 
     @Test
@@ -368,6 +383,112 @@ class PlacementServiceImplTest {
 
         assertEquals(PlacementState.EARNED, work.link().state());
         verify(notifications, never()).linkMissingAtRetentionEnd(any());
+    }
+
+    @Test
+    void quote_sameVideoWithinMinute_reusesSnapshotWithoutNewScrapes() {
+        ApplicationViewSnapshot first = quoted(10_480L, PlacementCheck.FOUND);
+
+        SnapshotQuoteDTO again = service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null));
+
+        assertEquals(first.getId(), again.snapshotId());
+        assertEquals(1_040_00L, again.totalKopecks());
+        verify(viewsSyncService, times(1)).captureNow(work.getId());
+        verify(videoChecks, times(1)).attach(any(), any(), any(), any(VideoChecks.Video.class));
+        verify(profileLinkChecker, times(1)).check(any());
+        verify(viewSnapshotDeleter, never()).deleteByApplicationId(any());
+    }
+
+    @Test
+    void quote_sameVideoAfterMinute_capturesAgain() {
+        ApplicationViewSnapshot old = quoted(10_000L, PlacementCheck.FOUND);
+        old.setCapturedAt(Instant.now().minus(PlacementServiceImpl.QUOTE_REUSE).minusSeconds(1));
+        ApplicationViewSnapshot fresh = capture(12_000L, Instant.now());
+
+        SnapshotQuoteDTO again = service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null));
+
+        assertEquals(fresh.getId(), again.snapshotId());
+        verify(viewsSyncService, times(2)).captureNow(work.getId());
+        verify(viewSnapshotDeleter, never()).deleteByApplicationId(any());
+    }
+
+    @Test
+    void quote_otherVideoBeforeSubmit_dropsPreviousVideoHistory() {
+        quoted(120_000L, PlacementCheck.FOUND);
+        work.setViews(120_000L);
+        work.setVideoPublishedAt(Instant.now().minus(Duration.ofHours(5)));
+        ApplicationViewSnapshot other = capture(20_000L, Instant.now());
+
+        SnapshotQuoteDTO quote = service.quote(work.getId(), new SnapshotQuoteRequestDTO(OTHER_VIDEO, null));
+
+        assertEquals(other.getId(), quote.snapshotId());
+        assertEquals("YOUTUBE_SHORTS:oHg5SJYRHA0", work.getVideoKey());
+        assertEquals(0L, work.getViews());
+        verify(viewSnapshotDeleter).deleteByApplicationId(work.getId());
+    }
+
+    @Test
+    void quote_firstVideo_hasNoHistoryToDrop() {
+        capture(10_000L, Instant.now());
+        linkCheckReturns(PlacementCheck.FOUND);
+
+        service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null));
+
+        verify(viewSnapshotDeleter, never()).deleteByApplicationId(any());
+    }
+
+    @Test
+    void resubmitProof_foundLinkDoesNotOverrideModeratorRejection() {
+        submittedWork();
+        work.link().decide(PlacementState.REJECTED, "Ссылка во втором аккаунте", customer.getId(), Instant.now());
+        linkCheckReturns(PlacementCheck.FOUND);
+
+        service.resubmitProof(work.getId(), PlacementKind.LINK, new PlacementProofRequestDTO());
+
+        assertEquals(PlacementState.PENDING, work.link().state());
+        assertEquals(PlacementCheck.FOUND, work.link().getCheckState());
+        verify(campaignAccrualService).recalculate(campaign);
+    }
+
+    @Test
+    void resubmitProof_foundLinkStillVerifiesPendingAutomatically() {
+        submittedWork();
+        work.link().setState(PlacementState.PENDING);
+        linkCheckReturns(PlacementCheck.FOUND);
+
+        service.resubmitProof(work.getId(), PlacementKind.LINK, new PlacementProofRequestDTO());
+
+        assertEquals(PlacementState.VERIFIED, work.link().state());
+    }
+
+    @Test
+    void resubmitProof_rejectedLinkNotFoundStillNeedsScreenshot() {
+        submittedWork();
+        work.link().decide(PlacementState.REJECTED, "Нет ссылки", customer.getId(), Instant.now());
+        linkCheckReturns(PlacementCheck.MISSING);
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.resubmitProof(work.getId(), PlacementKind.LINK, new PlacementProofRequestDTO()));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+        assertEquals(PlacementState.REJECTED, work.link().state());
+    }
+
+    @Test
+    void decide_ownerDoesNotSeeModeratorButAdminDoes() {
+        submittedWork();
+        work.setModeratedBy(admin);
+
+        when(currentUserService.require()).thenReturn(customer);
+        ApplicationDTO forOwner = service.decide(work.getId(), PlacementKind.PROMO,
+                new PlacementDecisionRequestDTO(PlacementState.VERIFIED, null));
+        assertThat(forOwner.moderatedByName()).isNull();
+
+        work.promo().setState(PlacementState.PENDING);
+        when(currentUserService.require()).thenReturn(admin);
+        ApplicationDTO forAdmin = service.decide(work.getId(), PlacementKind.PROMO,
+                new PlacementDecisionRequestDTO(PlacementState.VERIFIED, null));
+        assertEquals("Модератор Иван", forAdmin.moderatedByName());
     }
 
     // ---- помощники ----

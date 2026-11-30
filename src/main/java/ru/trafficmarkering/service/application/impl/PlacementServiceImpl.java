@@ -33,6 +33,7 @@ import ru.trafficmarkering.repository.GetterApplication;
 import ru.trafficmarkering.repository.GetterCreatorProfile;
 import ru.trafficmarkering.repository.GetterViewSnapshot;
 import ru.trafficmarkering.repository.SaverApplication;
+import ru.trafficmarkering.repository.ViewSnapshotDeleter;
 import ru.trafficmarkering.service.application.PlacementService;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.campaign.CampaignAccrualService;
@@ -70,10 +71,17 @@ class PlacementServiceImpl implements PlacementService {
     /** Автопроверка ссылки стоит кредит ScrapeCreators: чаще раза в минуту по одной работе не гоняем */
     static final Duration RECHECK_COOLDOWN = Duration.ofMinutes(1);
 
+    /**
+     * Повторный расчёт того же ролика в пределах минуты отдаёт прежний снимок: каждый настоящий расчёт —
+     * 2–3 платных запроса ScrapeCreators и новая строка истории, а ручку можно дёргать в цикле.
+     */
+    static final Duration QUOTE_REUSE = Duration.ofMinutes(1);
+
     private final GetterApplication getterApplication;
     private final SaverApplication saverApplication;
     private final GetterCreatorProfile getterCreatorProfile;
     private final GetterViewSnapshot getterViewSnapshot;
+    private final ViewSnapshotDeleter viewSnapshotDeleter;
     private final CurrentUserService currentUserService;
     private final CreatorTrustService creatorTrustService;
     private final FraudProperties fraudProperties;
@@ -111,20 +119,25 @@ class PlacementServiceImpl implements PlacementService {
         // Тематика ролика задаёт базовую ставку: выбор можно менять, пока работа не подана
         ContentTopics.choose(application, campaign, request.getContentTopic());
         String previousKey = application.getVideoKey();
-        videoChecks.attach(application, campaign, creator, request.getVideoUrl().trim());
-        if (!Objects.equals(previousKey, application.getVideoKey())) {
-            // Другой ролик — счётчики и дата прежнего к нему не относятся
-            application.setViews(0L);
-            application.setCountryViews(null);
-            application.setVideoPublishedAt(null);
-            application.setViewsSyncedAt(null);
+        VideoChecks.Video video = videoChecks.identify(request.getVideoUrl().trim());
+        ApplicationViewSnapshot recent = Objects.equals(previousKey, video.key())
+                ? recentSnapshot(application, Instant.now())
+                : null;
+        ApplicationViewSnapshot snapshot;
+        if (recent != null) {
+            // Тот же ролик уже проверяли и снимали меньше минуты назад: платные запросы не повторяем
+            snapshot = recent;
+        } else {
+            videoChecks.attach(application, campaign, creator, video);
+            if (!Objects.equals(previousKey, application.getVideoKey())) {
+                forgetPreviousVideo(application, previousKey);
+            }
+            saverApplication.save(application);
+            snapshot = viewsSyncService.captureNow(application.getId()).snapshot();
         }
-        saverApplication.save(application);
-
-        ApplicationViewSnapshot snapshot = viewsSyncService.captureNow(application.getId()).snapshot();
         requirePublishedAfterTaking(application);
         requireNotOlderThanMaxAge(application, Instant.now());
-        if (application.link().state().selected()) {
+        if (application.link().state().selected() && (recent == null || linkCheckStale(application.link()))) {
             profileLinkChecker.check(application);
         }
         saverApplication.save(application);
@@ -194,13 +207,18 @@ class PlacementServiceImpl implements PlacementService {
         requireSnapshotCampaign(application);
         requireSubmittedAndAlive(application);
         Placement placement = requireRevisable(application, kind);
+        PlacementState before = placement.state();
         String proofKey = Placements.proofKey(request.getProofKey());
         String proofUrl = Placements.proofUrl(request.getProofUrl());
 
         if (kind == PlacementKind.LINK && profileLinkChecker.check(application) == PlacementCheck.FOUND) {
             placement.resubmit(proofKey, proofUrl);
-            placement.decide(PlacementState.VERIFIED, "Подтверждено автоматически: ссылка найдена в профиле",
-                    null, Instant.now());
+            // Как в recheckLink: автопроверка снимает ожидание, но отказ модератора не отменяет —
+            // после отказа надбавка снова ждёт человека, найденная ссылка видна ему в итоге проверки
+            if (before == PlacementState.PENDING) {
+                placement.decide(PlacementState.VERIFIED, "Подтверждено автоматически: ссылка найдена в профиле",
+                        null, Instant.now());
+            }
         } else {
             if (proofKey == null) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, kind == PlacementKind.LINK
@@ -388,6 +406,36 @@ class PlacementServiceImpl implements PlacementService {
                 Instant.now().plus(Duration.ofDays(campaign.retentionDays())).toString());
     }
 
+    /** Последний снимок работы, если он моложе {@link #QUOTE_REUSE}; null — снимать заново. */
+    private ApplicationViewSnapshot recentSnapshot(Application application, Instant now) {
+        List<ApplicationViewSnapshot> snapshots = getterViewSnapshot.getByApplicationId(application.getId());
+        ApplicationViewSnapshot latest = snapshots.isEmpty() ? null : snapshots.get(0);
+        if (latest == null || latest.getCapturedAt() == null
+                || latest.getCapturedAt().plus(QUOTE_REUSE).isBefore(now)) {
+            return null;
+        }
+        return latest;
+    }
+
+    private static boolean linkCheckStale(Placement link) {
+        return link.getCheckedAt() == null || link.getCheckedAt().plus(RECHECK_COOLDOWN).isBefore(Instant.now());
+    }
+
+    /**
+     * Другой ролик до подачи: счётчики, дата и история замеров прежнего к нему не относятся. Без удаления снимков
+     * антифрод сравнивал бы замеры двух роликов («просмотры упали»), а заказчик видел бы их общий график.
+     * После подачи снимок расчёта — основание оплаты, такие снимки не трогаем.
+     */
+    private void forgetPreviousVideo(Application application, String previousKey) {
+        application.setViews(0L);
+        application.setCountryViews(null);
+        application.setVideoPublishedAt(null);
+        application.setViewsSyncedAt(null);
+        if (previousKey != null && application.getBillingSnapshot() == null) {
+            viewSnapshotDeleter.deleteByApplicationId(application.getId());
+        }
+    }
+
     private long billableViews(Application application, Campaign campaign, ApplicationViewSnapshot snapshot) {
         TrustLevel trust = creatorTrustService.levelOf(application.getCreator().getId());
         Long cap = trust.capsPayableViews() ? fraudProperties.getNewCreatorMaxPayableViews() : null;
@@ -528,9 +576,18 @@ class PlacementServiceImpl implements PlacementService {
     }
 
     private ApplicationDTO toDto(Application application, User viewer) {
-        boolean ownCreator = Objects.equals(application.getCreator().getId(), viewer.getId());
         ApplicationDTO dto = dto(application);
-        return ownCreator && !viewer.getRole().isAdmin() ? dto.forCreator() : dto;
+        if (viewer.getRole().isAdmin()) {
+            return dto;
+        }
+        if (Objects.equals(application.getCreator().getId(), viewer.getId())) {
+            return dto.forCreator();
+        }
+        Campaign campaign = application.getCampaign();
+        boolean owner = campaign.getCustomer() != null
+                && Objects.equals(campaign.getCustomer().getId(), viewer.getId());
+        // Заказчику, как и в списке откликов объявления, не показываем, кто из модераторов решал
+        return owner ? dto.withoutModerator() : dto;
     }
 
     private ApplicationDTO dto(Application application) {
