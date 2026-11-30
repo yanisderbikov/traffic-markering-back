@@ -55,7 +55,7 @@ public class JsonHttpClient {
         } catch (Exception e) {
             logFailure(platformName, url, e);
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
-                    platformName + " не ответил на запрос, попробуйте позже");
+                    platformName + " не ответил на запрос, попробуйте позже", e);
         }
     }
 
@@ -74,7 +74,7 @@ public class JsonHttpClient {
         } catch (Exception e) {
             logFailure(platformName, url, e);
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
-                    platformName + " не ответил на запрос, попробуйте позже");
+                    platformName + " не ответил на запрос, попробуйте позже", e);
         }
     }
 
@@ -92,7 +92,7 @@ public class JsonHttpClient {
         } catch (Exception e) {
             logFailure(platformName, url, e);
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
-                    platformName + " не отдал данные, попробуйте позже");
+                    platformName + " не отдал данные, попробуйте позже", e);
         }
     }
 

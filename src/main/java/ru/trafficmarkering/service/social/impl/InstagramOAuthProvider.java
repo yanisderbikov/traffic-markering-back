@@ -16,6 +16,7 @@ import ru.trafficmarkering.service.social.RefreshedToken;
 import ru.trafficmarkering.service.social.SocialAccountData;
 import ru.trafficmarkering.service.social.SocialOAuthProvider;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
@@ -127,6 +128,21 @@ class InstagramOAuthProvider implements SocialOAuthProvider {
     private String stripFragment(String code) {
         int hash = code.indexOf('#');
         return hash < 0 ? code : code.substring(0, hash);
+    }
+
+    /**
+     * Долгоживущий токен живёт 60 дней, refresh_token у Instagram нет: продлевается только ещё
+     * действующий токен и не раньше чем через сутки после выдачи. Запас в 15 дней оставляет
+     * фоновому продлению несколько попыток и не задевает свежие токены.
+     */
+    @Override
+    public Duration refreshMargin() {
+        return Duration.ofDays(15);
+    }
+
+    @Override
+    public boolean renewsOnlyLiveToken() {
+        return true;
     }
 
     @Override

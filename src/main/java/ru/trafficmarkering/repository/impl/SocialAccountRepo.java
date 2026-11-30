@@ -7,6 +7,7 @@ import ru.trafficmarkering.model.social.SocialAccount;
 import ru.trafficmarkering.model.social.SocialAccountStatus;
 import ru.trafficmarkering.model.social.SocialLinkMethod;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -24,4 +25,7 @@ interface SocialAccountRepo extends JpaRepository<SocialAccount, UUID> {
 
     List<SocialAccount> findByUserIdAndPlatformAndLinkMethodAndStatusOrderByConnectedAtAsc(
             Long userId, Platform platform, SocialLinkMethod linkMethod, SocialAccountStatus status);
+
+    List<SocialAccount> findByPlatformAndLinkMethodAndStatusAndTokenExpiresAtBefore(
+            Platform platform, SocialLinkMethod linkMethod, SocialAccountStatus status, Instant before);
 }
