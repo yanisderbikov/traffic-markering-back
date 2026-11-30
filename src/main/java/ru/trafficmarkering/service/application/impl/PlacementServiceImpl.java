@@ -73,7 +73,8 @@ class PlacementServiceImpl implements PlacementService {
 
     /**
      * Повторный расчёт того же ролика в пределах минуты отдаёт прежний снимок: каждый настоящий расчёт —
-     * 2–3 платных запроса ScrapeCreators и новая строка истории, а ручку можно дёргать в цикле.
+     * 2–3 платных запроса ScrapeCreators и новая строка истории, а ручку можно дёргать в цикле. Смену ролика
+     * и чужие ссылки так не поймать — их частоту ограничивает {@link QuoteThrottle}.
      */
     static final Duration QUOTE_REUSE = Duration.ofMinutes(1);
 
@@ -93,6 +94,7 @@ class PlacementServiceImpl implements PlacementService {
     private final CampaignAccrualService campaignAccrualService;
     private final ApplicationNotifications notifications;
     private final PlacementFinalizer placementFinalizer;
+    private final QuoteThrottle quoteThrottle;
 
     @Override
     @Transactional
@@ -128,6 +130,8 @@ class PlacementServiceImpl implements PlacementService {
             // Тот же ролик уже проверяли и снимали меньше минуты назад: платные запросы не повторяем
             snapshot = recent;
         } else {
+            // Настоящий расчёт — платные запросы: считаем попытку до них, в том числе ту, что упадёт на владении
+            quoteThrottle.acquire(creator.getId());
             videoChecks.attach(application, campaign, creator, video);
             if (!Objects.equals(previousKey, application.getVideoKey())) {
                 forgetPreviousVideo(application, previousKey);
@@ -207,25 +211,35 @@ class PlacementServiceImpl implements PlacementService {
         requireSnapshotCampaign(application);
         requireSubmittedAndAlive(application);
         Placement placement = requireRevisable(application, kind);
-        PlacementState before = placement.state();
+        // Как в recheckLink: автопроверка снимает только ожидание без отказа человека. После отказа надбавка
+        // снова ждёт модератора, сколько бы раз креатор ни присылал доказательство; найденная ссылка видна ему
+        // в итоге проверки
+        boolean autoVerifiable = Placements.autoVerifiable(placement);
         String proofKey = Placements.proofKey(request.getProofKey());
         String proofUrl = Placements.proofUrl(request.getProofUrl());
 
-        if (kind == PlacementKind.LINK && profileLinkChecker.check(application) == PlacementCheck.FOUND) {
-            placement.resubmit(proofKey, proofUrl);
-            // Как в recheckLink: автопроверка снимает ожидание, но отказ модератора не отменяет —
-            // после отказа надбавка снова ждёт человека, найденная ссылка видна ему в итоге проверки
-            if (before == PlacementState.PENDING) {
+        boolean checkedNow = kind == PlacementKind.LINK && linkCheckStale(placement);
+        PlacementCheck check = kind != PlacementKind.LINK ? null
+                : checkedNow ? profileLinkChecker.check(application) : placement.getCheckState();
+        if (check == PlacementCheck.FOUND) {
+            Placements.resubmit(placement, proofKey, proofUrl);
+            if (autoVerifiable) {
                 placement.decide(PlacementState.VERIFIED, "Подтверждено автоматически: ссылка найдена в профиле",
                         null, Instant.now());
             }
         } else {
+            if (proofKey == null && kind == PlacementKind.LINK && !checkedNow) {
+                // Проверка профиля — платный запрос: чаще раза в минуту не повторяем, как в recheckLink
+                throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+                        "Профиль проверяли меньше минуты назад и ссылку не нашли — подождите минуту "
+                                + "или приложите скриншот профиля со ссылкой");
+            }
             if (proofKey == null) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, kind == PlacementKind.LINK
                         ? "Ссылку в профиле автоматически не нашли — приложите скриншот профиля со ссылкой"
                         : "Приложите скриншот или запись экрана с закреплённым комментарием");
             }
-            placement.resubmit(proofKey, proofUrl);
+            Placements.resubmit(placement, proofKey, proofUrl);
         }
         saverApplication.save(application);
         campaignAccrualService.recalculate(application.getCampaign());
@@ -313,9 +327,11 @@ class PlacementServiceImpl implements PlacementService {
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
                     "Профиль проверяли меньше минуты назад — подождите немного");
         }
+        boolean autoVerifiable = Placements.autoVerifiable(link);
         PlacementCheck check = profileLinkChecker.check(application);
-        // Автопроверка только помогает: найденная ссылка снимает ожидание, но отказ модератора не отменяет
-        if (check == PlacementCheck.FOUND && link.state() == PlacementState.PENDING) {
+        // Автопроверка только помогает: найденная ссылка снимает ожидание, но отказ модератора не отменяет —
+        // ни сам отказ, ни новое доказательство после него (Placements.autoVerifiable)
+        if (check == PlacementCheck.FOUND && autoVerifiable) {
             link.decide(PlacementState.VERIFIED, "Подтверждено автоматически: ссылка найдена в профиле", null,
                     Instant.now());
         }

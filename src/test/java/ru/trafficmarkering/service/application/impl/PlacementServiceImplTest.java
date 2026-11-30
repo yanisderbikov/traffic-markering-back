@@ -85,7 +85,7 @@ class PlacementServiceImplTest {
             getterCreatorProfile, getterViewSnapshot, viewSnapshotDeleter, currentUserService, creatorTrustService,
             new FraudProperties(),
             new CommissionProperties(), videoChecks, profileLinkChecker, new PlacementDtos(mock(FileStorage.class)),
-            viewsSyncService, campaignAccrualService, notifications, placementFinalizer);
+            viewsSyncService, campaignAccrualService, notifications, placementFinalizer, new QuoteThrottle());
 
     private final User customer = User.builder().id(1L).name("Заказчик").role(Role.CUSTOMER).build();
     private final User creator = User.builder().id(2L).name("Креатор").role(Role.CREATOR).build();
@@ -438,6 +438,53 @@ class PlacementServiceImplTest {
     }
 
     @Test
+    void quote_alternatingVideosWithinMinute_thirdPaidQuoteRefused() {
+        capture(10_000L, Instant.now());
+        linkCheckReturns(PlacementCheck.FOUND);
+        service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null));
+        service.quote(work.getId(), new SnapshotQuoteRequestDTO(OTHER_VIDEO, null));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null)));
+
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, error.getStatusCode());
+        verify(videoChecks, times(2)).attach(any(), any(), any(), any(VideoChecks.Video.class));
+        verify(viewsSyncService, times(2)).captureNow(work.getId());
+        verify(profileLinkChecker, times(2)).check(any());
+    }
+
+    @Test
+    void quote_foreignVideosFailingOwnershipStillCountTowardsLimit() {
+        doAnswer(invocation -> {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Ролик выложен не с вашего аккаунта");
+        }).when(videoChecks).attach(any(), any(), any(), any(VideoChecks.Video.class));
+
+        for (String url : List.of(VIDEO, OTHER_VIDEO)) {
+            ResponseStatusException foreign = assertThrows(ResponseStatusException.class,
+                    () -> service.quote(work.getId(), new SnapshotQuoteRequestDTO(url, null)));
+            assertEquals(HttpStatus.FORBIDDEN, foreign.getStatusCode());
+        }
+        ResponseStatusException limited = assertThrows(ResponseStatusException.class,
+                () -> service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null)));
+
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, limited.getStatusCode());
+        verify(videoChecks, times(2)).attach(any(), any(), any(), any(VideoChecks.Video.class));
+        verify(viewsSyncService, never()).captureNow(any());
+    }
+
+    @Test
+    void quote_sameVideoReuseDoesNotSpendLimit() {
+        quoted(10_000L, PlacementCheck.FOUND);
+
+        for (int i = 0; i < 5; i++) {
+            service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null));
+        }
+        service.quote(work.getId(), new SnapshotQuoteRequestDTO(OTHER_VIDEO, null));
+
+        verify(videoChecks, times(2)).attach(any(), any(), any(), any(VideoChecks.Video.class));
+    }
+
+    @Test
     void resubmitProof_foundLinkDoesNotOverrideModeratorRejection() {
         submittedWork();
         work.link().decide(PlacementState.REJECTED, "Ссылка во втором аккаунте", customer.getId(), Instant.now());
@@ -451,14 +498,88 @@ class PlacementServiceImplTest {
     }
 
     @Test
-    void resubmitProof_foundLinkStillVerifiesPendingAutomatically() {
+    void resubmitProof_foundLinkVerifiesPendingWithoutHumanRejection() {
         submittedWork();
-        work.link().setState(PlacementState.PENDING);
+        // В конце срока ссылку не нашли — система вернула надбавку на проверку, человек по ней не отказывал
+        work.link().decide(PlacementState.PENDING, "В конце срока размещения ссылки в профиле не нашли", null,
+                Instant.now());
         linkCheckReturns(PlacementCheck.FOUND);
 
         service.resubmitProof(work.getId(), PlacementKind.LINK, new PlacementProofRequestDTO());
 
         assertEquals(PlacementState.VERIFIED, work.link().state());
+    }
+
+    @Test
+    void resubmitProof_twiceAfterRejection_stillWaitsForModerator() {
+        submittedWork();
+        work.link().decide(PlacementState.REJECTED, "Ссылка во втором аккаунте", customer.getId(), Instant.now());
+        linkCheckReturns(PlacementCheck.FOUND);
+
+        service.resubmitProof(work.getId(), PlacementKind.LINK, new PlacementProofRequestDTO());
+        service.resubmitProof(work.getId(), PlacementKind.LINK, new PlacementProofRequestDTO());
+
+        assertEquals(PlacementState.PENDING, work.link().state());
+        assertEquals(customer.getId(), work.link().getDecidedBy());
+        assertThat(work.link().getNote()).isNull();
+        // Второй раз профиль не проверяли: проверка моложе минуты, а она платная
+        verify(profileLinkChecker, times(1)).check(any());
+    }
+
+    @Test
+    void recheckLink_afterRejectionAndResubmit_stillWaitsForModerator() {
+        submittedWork();
+        work.link().decide(PlacementState.REJECTED, "Ссылка во втором аккаунте", customer.getId(), Instant.now());
+        linkCheckReturns(PlacementCheck.FOUND);
+        service.resubmitProof(work.getId(), PlacementKind.LINK, new PlacementProofRequestDTO());
+        work.link().setCheckedAt(Instant.now().minus(PlacementServiceImpl.RECHECK_COOLDOWN).minusSeconds(1));
+        when(currentUserService.require()).thenReturn(creator);
+
+        service.recheckLink(work.getId());
+
+        assertEquals(PlacementState.PENDING, work.link().state());
+        verify(profileLinkChecker, times(2)).check(any());
+    }
+
+    @Test
+    void decide_moderatorVerifiesAfterRejectionAndResubmit() {
+        submittedWork();
+        work.link().decide(PlacementState.REJECTED, "Ссылка во втором аккаунте", customer.getId(), Instant.now());
+        linkCheckReturns(PlacementCheck.FOUND);
+        service.resubmitProof(work.getId(), PlacementKind.LINK, new PlacementProofRequestDTO());
+        when(currentUserService.require()).thenReturn(admin);
+
+        service.decide(work.getId(), PlacementKind.LINK, new PlacementDecisionRequestDTO(PlacementState.VERIFIED, null));
+
+        assertEquals(PlacementState.VERIFIED, work.link().state());
+        assertEquals(admin.getId(), work.link().getDecidedBy());
+    }
+
+    @Test
+    void recheckLink_verifiesPendingReturnedBySystem() {
+        submittedWork();
+        work.link().decide(PlacementState.PENDING, "В конце срока размещения ссылки в профиле не нашли", null,
+                Instant.now());
+        linkCheckReturns(PlacementCheck.FOUND);
+        when(currentUserService.require()).thenReturn(creator);
+
+        service.recheckLink(work.getId());
+
+        assertEquals(PlacementState.VERIFIED, work.link().state());
+    }
+
+    @Test
+    void resubmitProof_recentMissingCheckWithoutScreenshot_asksToWait() {
+        submittedWork();
+        work.link().decide(PlacementState.REJECTED, "Нет ссылки", customer.getId(), Instant.now());
+        work.link().recordCheck(PlacementCheck.MISSING, "в профиле только сайт", Instant.now());
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.resubmitProof(work.getId(), PlacementKind.LINK, new PlacementProofRequestDTO()));
+
+        assertEquals(HttpStatus.TOO_MANY_REQUESTS, error.getStatusCode());
+        assertEquals(PlacementState.REJECTED, work.link().state());
+        verify(profileLinkChecker, never()).check(any());
     }
 
     @Test

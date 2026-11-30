@@ -5,6 +5,7 @@ import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.controller.FileController;
 import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.application.Placement;
+import ru.trafficmarkering.model.application.PlacementState;
 import ru.trafficmarkering.model.campaign.Campaign;
 
 /** Правила выбора надбавок и доказательств, общие для взятия оффера и работы с поданной работой. */
@@ -28,6 +29,26 @@ final class Placements {
         }
         application.setLinkPlacement(Placement.of(withLink));
         application.setPromoPlacement(Placement.of(withPromo));
+    }
+
+    /**
+     * Подтвердить надбавку найденной в профиле ссылкой автопроверка вправе, только пока по ней не отказывал человек.
+     * Отказ модератора или заказчика снимает только человек ({@code decide}): кто отказал, хранится в decidedBy
+     * и при новом доказательстве не стирается ({@link #resubmit}), так что надбавка ждёт именно человека.
+     * PENDING без decidedBy — первая проверка или возврат на проверку системой в конце срока.
+     */
+    static boolean autoVerifiable(Placement placement) {
+        return placement.state() == PlacementState.PENDING && placement.getDecidedBy() == null;
+    }
+
+    /**
+     * Новое доказательство по поданной работе: надбавка снова ждёт проверки, причина прежнего отказа уходит,
+     * а след отказа человека (decidedBy) остаётся — иначе автопроверка подтвердила бы надбавку в обход отказа.
+     */
+    static void resubmit(Placement placement, String proofKey, String proofUrl) {
+        Long humanVerdict = placement.state().revisable() ? placement.getDecidedBy() : null;
+        placement.resubmit(proofKey, proofUrl);
+        placement.setDecidedBy(humanVerdict);
     }
 
     /** Ключ доказательства — только из загрузки доказательств размещения. */
