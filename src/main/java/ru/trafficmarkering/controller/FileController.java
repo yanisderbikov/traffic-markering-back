@@ -46,16 +46,24 @@ public class FileController {
             "video/mp4", "video/quicktime", "video/webm");
     /**
      * Материалы открывают креаторы, поэтому — только то, что браузер не исполнит как страницу:
-     * документы, таблицы, презентации, архивы, картинки (кроме SVG), видео и аудио. Остальное — в архив.
+     * документы, таблицы, презентации, архивы, шрифты, картинки (кроме SVG), видео и аудио. Остальное — в архив.
+     * Типы — как их на самом деле отдают браузеры: Safari шлёт .rtf как text/rtf и .gz как application/x-gzip,
+     * Linux — tar.gz как application/x-compressed-tar. Отдача и так безопасна (inline — только по расширению
+     * с подменой типа, остальное — attachment), здесь отсекаем лишь разметку и скрипты.
      */
     private static final Set<String> ALLOWED_MATERIAL_TYPES = Set.of(
-            "application/pdf", "text/plain", "text/csv", "text/markdown", "application/rtf", "application/msword",
-            "application/zip", "application/x-zip-compressed", "application/x-rar-compressed", "application/vnd.rar",
-            "application/x-7z-compressed", "application/gzip", "application/x-tar",
+            "application/pdf", "text/plain", "text/csv", "text/markdown", "application/rtf", "text/rtf",
+            "application/msword", "application/json", "application/epub+zip",
+            "application/zip", "application/x-zip-compressed", "application/x-zip",
+            "application/x-rar-compressed", "application/vnd.rar", "application/x-rar",
+            "application/x-7z-compressed", "application/gzip", "application/x-gzip", "application/x-tar",
+            "application/x-gtar", "application/x-compressed-tar", "application/x-compressed",
+            "application/x-bzip2", "application/x-xz",
             "application/postscript", "application/illustrator", "application/x-photoshop", "application/octet-stream");
     private static final List<String> ALLOWED_MATERIAL_PREFIXES = List.of(
             "application/vnd.openxmlformats-officedocument.", "application/vnd.oasis.opendocument.",
             "application/vnd.ms-", "application/vnd.apple.", "application/x-iwork-", "application/vnd.adobe.",
+            "font/", "application/x-font-", "application/font-",
             "image/", "video/", "audio/");
     /** type/subtype из символов токена RFC 7231 — без запятых и пробелов, на которых браузер прочитал бы второй тип */
     private static final Pattern MEDIA_TYPE = Pattern.compile("[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*");

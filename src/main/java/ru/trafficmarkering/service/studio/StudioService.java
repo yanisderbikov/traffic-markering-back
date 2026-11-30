@@ -71,6 +71,11 @@ public class StudioService {
     private static final Duration LINK_TTL = Duration.ofMinutes(30);
     /** Код живёт полчаса; пока осталось больше этого запаса — отдаём тот же, чтобы вкладки не перебивали друг друга */
     private static final Duration LINK_REUSE_MARGIN = Duration.ofMinutes(10);
+    /**
+     * Сколько гарантированно живёт код после /start в боте, чтобы человек успел прочитать вопрос и нажать «Привязать».
+     * Код держим на это время плюс запас перевыпуска: иначе сайт, обновляя ссылку, выдал бы новый код, и старый умер бы под рукой
+     */
+    private static final Duration LINK_CONFIRM_WINDOW = Duration.ofMinutes(10);
     private static final Set<StudioJobStatus> ACTIVE = EnumSet.of(StudioJobStatus.QUEUED, StudioJobStatus.RUNNING);
     private static final Set<String> VIDEO_TYPES = Set.of("video/mp4", "video/quicktime", "video/webm", "video/x-matroska");
     private static final Set<String> IMAGE_TYPES = Set.of("image/png", "image/jpeg", "image/webp");
@@ -749,9 +754,9 @@ public class StudioService {
 
     /**
      * Ссылку привязки может переслать кто угодно, поэтому бот сначала показывает, к чьей учётке она ведёт,
-     * и привязывает только по кнопке. Здесь ничего не меняется.
+     * и привязывает только по кнопке. Учётки здесь не меняются — только код придерживается на время вопроса.
      */
-    @Transactional(readOnly = true)
+    @Transactional
     public TelegramLinkPreview previewTelegramLink(String code, long telegramId) {
         StudioProfile profile = linkProfile(code);
         User target = users.findById(profile.getUserId())
@@ -773,7 +778,21 @@ public class StudioService {
                     "Этот Telegram — вход в другую учётку Offer («" + current.getName() + "»). "
                             + "Войдите в неё через Telegram или сначала добавьте к ней почту.");
         }
+        holdLinkCode(profile);
         return preview;
+    }
+
+    /**
+     * Код открыли в боте: пока человек читает вопрос, код не должен ни истечь, ни смениться — сайт перевыпускает его,
+     * только когда до конца срока осталось меньше LINK_REUSE_MARGIN. Продлить так может лишь тот, у кого код уже есть,
+     * и он мог бы сразу его подтвердить, так что лишнего это не открывает.
+     */
+    private void holdLinkCode(StudioProfile profile) {
+        Instant hold = Instant.now().plus(LINK_CONFIRM_WINDOW).plus(LINK_REUSE_MARGIN);
+        if (profile.getLinkCodeExpiresAt().isBefore(hold)) {
+            profile.setLinkCodeExpiresAt(hold);
+            profiles.save(profile);
+        }
     }
 
     private StudioProfile linkProfile(String code) {

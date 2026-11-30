@@ -28,7 +28,7 @@ class FileControllerTest {
     void scriptableMaterialsAreRejectedWhateverTheSpelling() {
         for (String type : new String[]{"text/html; charset=utf-8", "TEXT/HTML;charset=utf-8", "application/xml", "text/xml",
                 "image/svg+xml;charset=utf-8", "application/xhtml+xml", "text/javascript", "application/vnd.foo+xml",
-                "text/plain, text/html", "application/x-unknown"}) {
+                "text/plain, text/html", "application/x-unknown", "font/svg+xml", "application/x-font-svg"}) {
             assertThatThrownBy(() -> controller.presignCampaignMaterial(request("brief.html", type)))
                     .as(type).isInstanceOf(ResponseStatusException.class);
         }
@@ -43,7 +43,11 @@ class FileControllerTest {
         verify(fileStorage).presignUpload("brief.pdf", "application/pdf", FileController.CAMPAIGN_MATERIAL_PREFIX);
 
         for (String type : new String[]{"application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                "application/zip", "image/png", "video/mp4", "audio/mpeg", "application/octet-stream", "text/plain"}) {
+                "application/zip", "image/png", "video/mp4", "audio/mpeg", "application/octet-stream", "text/plain",
+                // как их шлют Safari и Linux, плюс шрифты брендов
+                "text/rtf", "application/x-gzip", "application/x-compressed-tar", "application/x-compressed",
+                "application/x-rar", "application/json", "application/epub+zip",
+                "font/ttf", "font/otf", "font/woff2", "application/x-font-ttf", "application/font-woff"}) {
             assertThat(FileController.allowedMaterial(type)).as(type).isTrue();
         }
     }

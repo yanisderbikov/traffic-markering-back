@@ -73,8 +73,12 @@ class StudioBotTest {
     }
 
     private JsonNode callback(String data) throws Exception {
+        return callback(data, 555L);
+    }
+
+    private JsonNode callback(String data, long from) throws Exception {
         return json.readTree("{\"update_id\":3,\"callback_query\":{\"id\":\"cb\",\"data\":\"" + data + "\","
-                + "\"from\":{\"id\":555,\"username\":\"anya\"},\"message\":{\"message_id\":11,\"chat\":{\"id\":555}}}}");
+                + "\"from\":{\"id\":" + from + ",\"username\":\"anya\"},\"message\":{\"message_id\":11,\"chat\":{\"id\":" + from + "}}}}");
     }
 
     @Test
@@ -89,24 +93,48 @@ class StudioBotTest {
         ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
         ArgumentCaptor<Object> markup = ArgumentCaptor.forClass(Object.class);
         verify(client).sendMessage(eq(555L), text.capture(), markup.capture(), isNull());
+        // Своя учётка — почтой целиком, чужая — маской: похожую маску и то же имя подобрать можно, полную почту — нет
         assertThat(text.getValue()).contains("Привязать этот Telegram", "an***@example.com",
-                "Сейчас этот Telegram привязан", "re***@example.com", "Telegram @old_anya — его заменит этот", "Это не я");
-        assertThat(markup.getValue().toString()).contains("lk:link_abc:ok", "lk:link_abc:no");
+                "Это другой аккаунт", "привязан к вашему аккаунту", "(real.anya@example.com)",
+                "Имена совпадают", "Telegram @old_anya — его заменит этот", "Это не я")
+                .doesNotContain("re***@example.com");
+        assertThat(markup.getValue().toString()).contains("lk:link_abc:555:ok", "lk:link_abc:555:no");
     }
 
     @Test
     void linkButtonConfirmsLink() throws Exception {
         when(studio.confirmTelegramLink("link_abc", 555L, "anya")).thenReturn(7L);
 
-        bot.handle(callback("lk:link_abc:ok"));
+        bot.handle(callback("lk:link_abc:555:ok"));
 
         verify(studio, times(1)).confirmTelegramLink("link_abc", 555L, "anya");
         verify(client).editMessage(eq(555L), eq(11L), contains("Telegram привязан к аккаунту"), any());
     }
 
     @Test
+    void forwardedLinkQuestionCannotBeConfirmedByAnotherTelegram() throws Exception {
+        // Вопрос открыл злоумышленник (555) и переслал жертве (999): её нажатие ничего не привязывает и ничего ей не пишет
+        bot.handle(callback("lk:link_abc:555:ok", 999L));
+        bot.handle(callback("lk:link_abc:555:no", 999L));
+
+        verify(studio, never()).confirmTelegramLink(anyString(), anyLong(), any());
+        verify(client, times(2)).answerCallback(eq("cb"), contains("не для вас"));
+        verify(client, never()).editMessage(anyLong(), anyLong(), any(), any());
+        verify(client, never()).sendMessage(anyLong(), any(), any(), any());
+    }
+
+    @Test
+    void linkButtonWithoutOpenerIsStale() throws Exception {
+        bot.handle(callback("lk:link_abc:ok"));
+        bot.handle(callback("lk:link_abc:x:ok"));
+
+        verify(studio, never()).confirmTelegramLink(anyString(), anyLong(), any());
+        verify(client, times(2)).answerCallback(eq("cb"), contains("устарела"));
+    }
+
+    @Test
     void notMeButtonLeavesAccountsAlone() throws Exception {
-        bot.handle(callback("lk:link_abc:no"));
+        bot.handle(callback("lk:link_abc:555:no"));
 
         verify(studio, never()).confirmTelegramLink(anyString(), anyLong(), any());
         verify(client).editMessage(eq(555L), eq(11L), contains("Привязка отменена"), isNull());
@@ -128,7 +156,27 @@ class StudioBotTest {
         assertThat(StudioBot.maskedAccount(user)).isEqualTo(" (an***@example.com)");
         assertThat(StudioBot.maskedAccount(User.builder().username("ab@x.ru").build())).isEqualTo(" (a***@x.ru)");
         assertThat(StudioBot.maskedAccount(User.builder().username("tg:555").build())).isEqualTo(" (вход через Telegram)");
-        assertThat(("lk:link_" + "0".repeat(32) + ":ok").length()).isLessThanOrEqualTo(64);
+        assertThat(StudioBot.fullAccount(user)).isEqualTo(" (anya@example.com)");
+        // Самый длинный Telegram ID (52 бита) — всё равно в лимит callback_data
+        assertThat(("lk:link_" + "0".repeat(32) + ":" + ((1L << 52) - 1) + ":ok").length()).isLessThanOrEqualTo(64);
+    }
+
+    @Test
+    void accountAgeIsShownWithoutTimeZones() {
+        java.time.Instant now = java.time.Instant.parse("2026-12-01T12:00:00Z");
+        assertThat(StudioBot.created(User.builder().build(), now)).isEmpty();
+        assertThat(StudioBot.created(User.builder().createdAt(now.minusSeconds(3600)).build(), now))
+                .isEqualTo(", создан меньше суток назад");
+        assertThat(StudioBot.created(User.builder().createdAt(now.minus(java.time.Duration.ofDays(1))).build(), now))
+                .isEqualTo(", создан 1 день назад");
+        assertThat(StudioBot.created(User.builder().createdAt(now.minus(java.time.Duration.ofDays(3))).build(), now))
+                .isEqualTo(", создан 3 дня назад");
+        assertThat(StudioBot.created(User.builder().createdAt(now.minus(java.time.Duration.ofDays(11))).build(), now))
+                .isEqualTo(", создан 11 дней назад");
+        assertThat(StudioBot.created(User.builder().createdAt(now.minus(java.time.Duration.ofDays(150))).build(), now))
+                .isEqualTo(", создан 5 месяцев назад");
+        assertThat(StudioBot.created(User.builder().createdAt(now.minus(java.time.Duration.ofDays(800))).build(), now))
+                .isEqualTo(", создан 2 года назад");
     }
 
     @Test

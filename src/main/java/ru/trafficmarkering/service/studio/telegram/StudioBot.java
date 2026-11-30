@@ -60,7 +60,10 @@ public class StudioBot {
 
     /** Быстрые режимы для видео из чата — как в исходном боте */
     static final Map<String, QuickMode> QUICK_MODES = quickModes();
-    /** Кнопки подтверждения привязки: «lk:&lt;код&gt;:ok|no» — 43 байта, в лимит callback_data 64 */
+    /**
+     * Кнопки подтверждения привязки: «lk:&lt;код&gt;:&lt;Telegram ID открывшего ссылку&gt;:ok|no» — до 60 байт,
+     * в лимит callback_data 64. ID открывшего — чтобы пересланный вопрос нельзя было подтвердить чужим Telegram
+     */
     static final String LINK_CALLBACK = "lk:";
     private static final Duration DRAFT_TTL = Duration.ofMinutes(30);
     private static final Map<String, String> STATUS = Map.of(
@@ -252,36 +255,56 @@ public class StudioBot {
                 linked(chatId, null, studio.confirmTelegramLink(code, telegramId, tgUsername));
                 return;
             }
+            Instant now = Instant.now();
+            User target = preview.target();
+            User current = preview.current();
             StringBuilder text = new StringBuilder("🔗 <b>Привязать этот Telegram к аккаунту Offer?</b>\n\n")
-                    .append("Аккаунт: <b>").append(escape(preview.target().getName())).append("</b>")
-                    .append(maskedAccount(preview.target()));
+                    .append("Аккаунт: <b>").append(escape(target.getName())).append("</b>")
+                    .append(maskedAccount(target)).append(created(target, now));
             if (preview.replaced() != null) {
                 text.append("\nСейчас к нему привязан ")
                         .append(preview.replaced().isEmpty() ? "другой Telegram" : "Telegram " + escape(preview.replaced()))
                         .append(" — его заменит этот.");
             }
-            if (preview.current() != null) {
-                text.append("\n\n⚠️ Сейчас этот Telegram привязан к аккаунту <b>").append(escape(preview.current().getName()))
-                        .append("</b>").append(maskedAccount(preview.current()))
+            if (current != null) {
+                // Это учётка самого владельца Telegram (/account показывает ему то же) — почту целиком:
+                // похожую замаскированную почту и то же имя злоумышленник подберёт, полную — нет
+                text.append("\n\n⚠️ <b>Это другой аккаунт.</b> Сейчас этот Telegram привязан к вашему аккаунту <b>")
+                        .append(escape(current.getName())).append("</b>").append(fullAccount(current)).append(created(current, now))
                         .append(". Оттуда он будет отвязан: вход через Telegram и уведомления перейдут в аккаунт выше.");
+                if (sameName(target, current)) {
+                    text.append("\nИмена совпадают, но это два разных аккаунта — сверьте почту и дату создания.");
+                }
             }
             text.append("\n\nЕсли вы не нажимали «Привязать Telegram» на сайте или ссылку прислал кто-то другой — нажмите «Это не я».");
+            String opener = ":" + telegramId;
             reply(chatId, text.toString(), keyboard(List.of(List.of(
-                    button("✅ Привязать", LINK_CALLBACK + code + ":ok"),
-                    button("Это не я", LINK_CALLBACK + code + ":no")))));
+                    button("✅ Привязать", LINK_CALLBACK + code + opener + ":ok"),
+                    button("Это не я", LINK_CALLBACK + code + opener + ":no")))));
         } catch (StudioException e) {
             reply(chatId, escape(e.getMessage()), keyboard(List.of(List.of(appButton("📱 Открыть Offer", appUrl)))));
         }
     }
 
-    /** Кнопки под вопросом о привязке; от непривязанного Telegram тоже — он как раз привязывается */
+    /**
+     * Кнопки под вопросом о привязке; от непривязанного Telegram тоже — он как раз привязывается.
+     * Нажать может только тот Telegram, которому бот показал вопрос: пересланное сообщение с кнопками
+     * не должно привязывать того, кто не видел предупреждения об отвязке своей учётки.
+     */
     private void onLinkChoice(JsonNode from, long chatId, Long messageId, String callbackId, String data) {
         String[] parts = data.split(":");
-        if (parts.length != 3 || !parts[1].startsWith("link_")) {
-            client.answerCallback(callbackId, "Кнопка устарела");
+        Long opener = parts.length == 4 && parts[1].startsWith("link_") ? parseId(parts[2]) : null;
+        if (opener == null) {
+            client.answerCallback(callbackId, "Кнопка устарела. Нажмите «Привязать Telegram» на сайте ещё раз.");
             return;
         }
-        if (!"ok".equals(parts[2])) {
+        if (opener != from.path("id").asLong()) {
+            // Ничего не меняем и ничего не пишем в чат: сообщение могли переслать куда угодно
+            client.answerCallback(callbackId, "Эта кнопка не для вас: вопрос показан другому Telegram. "
+                    + "Чтобы привязать свой, нажмите «Привязать Telegram» на сайте.");
+            return;
+        }
+        if (!"ok".equals(parts[3])) {
             client.answerCallback(callbackId, null);
             show(chatId, messageId, "Привязка отменена — аккаунты не изменились. "
                     + "Если ссылку прислал кто-то другой, ничего делать не нужно.", null);
@@ -308,6 +331,55 @@ public class StudioBot {
                     + "Сюда будут приходить уведомления о роликах по вашим кампаниям.",
                     keyboard(List.of(List.of(appButton("📱 Открыть Offer", appUrl)))));
         }
+    }
+
+    private static Long parseId(String value) {
+        try {
+            return Long.parseLong(value);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    /** « (anya@mail.ru)» — для учётки, к которой уже привязан этот Telegram, то есть его собственной */
+    static String fullAccount(User user) {
+        if (TelegramIdentity.telegramOnly(user) || user.getUsername() == null) {
+            return " (вход через Telegram)";
+        }
+        return " (" + escape(user.getUsername()) + ")";
+    }
+
+    /** «, создан 3 дня назад» — свежесозданную учётку-двойника видно по возрасту; без часовых поясов */
+    static String created(User user, Instant now) {
+        if (user.getCreatedAt() == null) {
+            return "";
+        }
+        long days = Math.max(0, Duration.between(user.getCreatedAt(), now).toDays());
+        if (days == 0) {
+            return ", создан меньше суток назад";
+        }
+        if (days < 60) {
+            return ", создан " + days + " " + plural(days, "день", "дня", "дней") + " назад";
+        }
+        if (days < 730) {
+            long months = days / 30;
+            return ", создан " + months + " " + plural(months, "месяц", "месяца", "месяцев") + " назад";
+        }
+        long years = days / 365;
+        return ", создан " + years + " " + plural(years, "год", "года", "лет") + " назад";
+    }
+
+    private static String plural(long n, String one, String few, String many) {
+        long mod100 = n % 100;
+        long mod10 = n % 10;
+        if (mod100 >= 11 && mod100 <= 14) {
+            return many;
+        }
+        return mod10 == 1 ? one : mod10 >= 2 && mod10 <= 4 ? few : many;
+    }
+
+    private static boolean sameName(User a, User b) {
+        return a.getName() != null && b.getName() != null && a.getName().strip().equalsIgnoreCase(b.getName().strip());
     }
 
     /** « (an***@mail.ru)» — почту целиком не показываем: ссылку могли переслать постороннему */

@@ -292,7 +292,7 @@ class StudioServiceTest {
     }
 
     @Test
-    void linkPreviewShowsAccountsAndChangesNothing() {
+    void linkPreviewShowsAccountsAndOnlyHoldsTheCode() {
         User victim = User.builder().id(9L).role(Role.CREATOR).name("Аня").username("real.anya@example.com").build();
         StudioProfile victimProfile = StudioProfile.builder().userId(9L).telegramId(555L).build();
         profile.setLinkCode("link_abc");
@@ -310,11 +310,35 @@ class StudioServiceTest {
         assertThat(victimProfile.getTelegramId()).isEqualTo(555L);
         assertThat(profile.getTelegramId()).isNull();
         assertThat(profile.getLinkCode()).isEqualTo("link_abc");
-        verify(profiles, never()).save(any());
         verify(profiles, never()).saveAndFlush(any());
+        verify(profiles, never()).save(victimProfile);
 
         victim.setUsername("tg:555");
         assertThatThrownBy(() -> service.previewTelegramLink("link_abc", 555L)).hasMessageContaining("вход в другую учётку");
+    }
+
+    @Test
+    void codeOpenedInBotSurvivesSiteRefresh() {
+        // Ссылку выдали 27 минут назад, человек открыл её в боте и думает; сайт за 2 минуты до конца срока просит новую
+        when(botInfo.username()).thenReturn("offer_studio_bot");
+        profile.setLinkCode("link_abc");
+        profile.setLinkCodeExpiresAt(Instant.now().plusSeconds(180));
+        when(profiles.findByLinkCode("link_abc")).thenReturn(Optional.of(profile));
+
+        service.previewTelegramLink("link_abc", 555L);
+        assertThat(profile.getLinkCodeExpiresAt()).isAfter(Instant.now().plus(java.time.Duration.ofMinutes(19)));
+
+        var link = service.createTelegramLink(user);
+        assertThat(link.url()).endsWith("start=link_abc");
+        assertThat(service.confirmTelegramLink("link_abc", 555L, "anya")).isEqualTo(7L);
+
+        // Свежий код не укорачивается
+        profile.setLinkCode("link_new");
+        Instant far = Instant.now().plus(java.time.Duration.ofMinutes(29));
+        profile.setLinkCodeExpiresAt(far);
+        when(profiles.findByLinkCode("link_new")).thenReturn(Optional.of(profile));
+        service.previewTelegramLink("link_new", 556L);
+        assertThat(profile.getLinkCodeExpiresAt()).isEqualTo(far);
     }
 
     @Test
