@@ -81,21 +81,35 @@ class CreatorTrustServiceImpl implements CreatorTrustService {
         }
         TrustStats stats = stats(getterApplication.getByCreatorId(creatorId));
         TrustLevel computed = levelFor(stats);
-        if (computed != profile.trustLevel()) {
-            log.info("Репутация креатора {}: {} → {} (накруток {}, чистых оплаченных {})",
-                    creatorId, profile.trustLevel(), computed, stats.strikes(), stats.cleanPaid());
-            profile.setTrustLevel(computed);
-            profile.setTrustUpdatedAt(Instant.now());
-            profile.setTrustUpdatedBy(null);
-            saverCreatorProfile.save(profile);
+        if (computed == profile.trustLevel()) {
+            return computed;
         }
+        // Профиль выше мог быть прочитан задолго до записи (ночной пересчёт держит длинную транзакцию),
+        // а админ за это время закрепил уровень вручную. Перед записью перечитываем строку под блокировкой:
+        // иначе в ней остались бы trust_manual = TRUE от админа и trust_level от автоматики
+        CreatorProfile locked = getterCreatorProfile.getByUserIdForUpdate(creatorId).orElse(null);
+        if (locked == null) {
+            return TrustLevel.NEW;
+        }
+        if (locked.isTrustManual() || computed == locked.trustLevel()) {
+            return locked.trustLevel();
+        }
+        log.info("Репутация креатора {}: {} → {} (накруток {}, чистых оплаченных {})",
+                creatorId, locked.trustLevel(), computed, stats.strikes(), stats.cleanPaid());
+        locked.setTrustLevel(computed);
+        locked.setTrustUpdatedAt(Instant.now());
+        locked.setTrustUpdatedBy(null);
+        saverCreatorProfile.save(locked);
         return computed;
     }
 
     @Override
     @Transactional
     public TrustLevel setManual(Long creatorId, TrustLevel level, String note, User admin) {
-        CreatorProfile profile = getterCreatorProfile.getByUserId(creatorId).orElse(null);
+        // Под блокировкой и со свежим состоянием: автоматика могла сменить уровень после того, как профиль
+        // попал в контекст, а UPDATE пишет только изменённые колонки — закрепление «того же» уровня
+        // тогда не записало бы trust_level, и строка осталась бы с ручным флагом и чужим уровнем
+        CreatorProfile profile = getterCreatorProfile.getByUserIdForUpdate(creatorId).orElse(null);
         if (profile == null) {
             return TrustLevel.NEW;
         }

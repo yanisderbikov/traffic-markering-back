@@ -44,6 +44,7 @@ class CreatorTrustServiceImplTest {
     @BeforeEach
     void setUp() {
         when(getterCreatorProfile.getByUserId(1L)).thenReturn(Optional.of(profile));
+        when(getterCreatorProfile.getByUserIdForUpdate(1L)).thenReturn(Optional.of(profile));
         when(saverCreatorProfile.save(any())).thenAnswer(inv -> inv.getArgument(0));
     }
 
@@ -70,6 +71,44 @@ class CreatorTrustServiceImplTest {
 
         assertThat(service.refresh(1L)).isEqualTo(TrustLevel.NEW);
         verify(saverCreatorProfile, never()).save(any());
+        // Уровень не меняется — строку не блокируем: ночной пересчёт идёт по всем креаторам в одной транзакции
+        verify(getterCreatorProfile, never()).getByUserIdForUpdate(any());
+    }
+
+    /**
+     * Ночной пересчёт прочитал профиль до того, как админ закрепил уровень, а пишет после. Перечитанная
+     * под блокировкой строка уже ручная — автоматика её не трогает, иначе остались бы trust_manual = TRUE
+     * от админа и trust_level от автоматики.
+     */
+    @Test
+    void refreshDoesNotOverrideLevelPinnedAfterStaleRead() {
+        Application strike = unpaid(FraudStatus.FRAUD);
+        strike.setFraudReviewedAt(Instant.now());
+        when(getterApplication.getByCreatorId(1L)).thenReturn(List.of(strike));
+        // Как entityManager.refresh: та же сущность получает состояние, которое админ уже закоммитил
+        when(getterCreatorProfile.getByUserIdForUpdate(1L)).thenAnswer(inv -> {
+            profile.setTrustManual(Boolean.TRUE);
+            profile.setTrustLevel(TrustLevel.TRUSTED);
+            profile.setTrustUpdatedBy(admin);
+            return Optional.of(profile);
+        });
+
+        assertThat(service.refresh(1L)).isEqualTo(TrustLevel.TRUSTED);
+        assertThat(profile.isTrustManual()).isTrue();
+        assertThat(profile.trustLevel()).isEqualTo(TrustLevel.TRUSTED);
+        assertThat(profile.getTrustUpdatedBy()).isSameAs(admin);
+        verify(saverCreatorProfile, never()).save(any());
+    }
+
+    /** Закрепление уровня читает профиль под блокировкой — со свежим уровнем, а не со снимком из контекста. */
+    @Test
+    void setManualReadsProfileUnderLock() {
+        service.setManual(1L, TrustLevel.RESTRICTED, "проверяем", admin);
+
+        verify(getterCreatorProfile).getByUserIdForUpdate(1L);
+        verify(getterCreatorProfile, never()).getByUserId(any());
+        assertThat(profile.isTrustManual()).isTrue();
+        assertThat(profile.trustLevel()).isEqualTo(TrustLevel.RESTRICTED);
     }
 
     @Test

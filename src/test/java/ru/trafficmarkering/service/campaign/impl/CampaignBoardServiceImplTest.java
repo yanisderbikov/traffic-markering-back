@@ -19,7 +19,9 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -78,6 +80,28 @@ class CampaignBoardServiceImplTest {
         List<String> board = service.getBoard().stream().map(CampaignBoardDTO::publicId).toList();
 
         assertEquals(List.of("OPEN0000", "ALMOST00"), board);
+    }
+
+    /**
+     * По сохранённой ссылке карточка с исчерпанным бюджетом открывается, но новые отклики не принимает:
+     * ролик одобрили бы с начислением 0.
+     */
+    @Test
+    void publicCard_exhaustedBudgetDoesNotAcceptApplications() {
+        Campaign open = campaign("OPEN0000", CampaignStatus.ACTIVE);
+        Campaign spent = campaign("SPENT000", CampaignStatus.ACTIVE);
+        spent.setSpentKopecks(spent.getBudgetKopecks());
+        when(getterCampaign.getByPublicId("OPEN0000")).thenReturn(Optional.of(open));
+        when(getterCampaign.getByPublicId("SPENT000")).thenReturn(Optional.of(spent));
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(any())).thenReturn(List.of());
+        when(getterCustomerProfile.getByUserId(any())).thenReturn(Optional.empty());
+
+        CampaignDTO openCard = service.getByPublicId("OPEN0000");
+        CampaignDTO spentCard = service.getByPublicId("SPENT000");
+
+        assertTrue(openCard.acceptingApplications());
+        assertFalse(spentCard.acceptingApplications());
+        assertEquals(0L, spentCard.remainingKopecks());
     }
 
     private Campaign campaign(String publicId, CampaignStatus status) {
