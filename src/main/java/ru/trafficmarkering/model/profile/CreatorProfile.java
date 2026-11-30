@@ -8,6 +8,7 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 import lombok.ToString;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.annotations.GenericGenerator;
 import org.hibernate.annotations.UpdateTimestamp;
 import ru.trafficmarkering.model.User;
@@ -20,8 +21,13 @@ import java.util.UUID;
  * Профиль креатора. Заводится пустым сразу при регистрации, чтобы не городить
  * «профиль ещё не создан» в каждом сервисе. Ссылки на площадки видит заказчик:
  * по ним он решает, брать ли отклик.
+ * <p>
+ * Строку правят с двух сторон: креатор — анкету, админ и ночной пересчёт — репутацию (trust_*).
+ * {@link DynamicUpdate} пишет в UPDATE только изменённые колонки: иначе сохранение анкеты, прочитанной
+ * до блокировки, вернуло бы trust_level и trust_manual к прежним значениям и тихо сняло блокировку.
  */
 @Entity
+@DynamicUpdate
 @Table(name = "creator_profile")
 @Getter
 @Setter

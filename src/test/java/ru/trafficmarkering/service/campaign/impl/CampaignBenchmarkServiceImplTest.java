@@ -3,14 +3,19 @@ package ru.trafficmarkering.service.campaign.impl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import ru.trafficmarkering.dto.campaign.CampaignTopicDTO;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.config.CampaignProperties;
 import ru.trafficmarkering.dto.campaign.CampaignBenchmarkDTO;
 import ru.trafficmarkering.dto.campaign.CampaignSegmentDTO;
+import ru.trafficmarkering.model.Role;
+import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.campaign.Campaign;
+import ru.trafficmarkering.model.campaign.CampaignStatus;
 import ru.trafficmarkering.model.campaign.CampaignTopic;
 import ru.trafficmarkering.repository.CampaignSegmentStats;
 import ru.trafficmarkering.repository.GetterCampaign;
+import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.campaign.CampaignTopicService;
 
 import java.util.Collection;
@@ -31,8 +36,11 @@ class CampaignBenchmarkServiceImplTest {
     private final GetterCampaign getterCampaign = mock(GetterCampaign.class);
     private final CampaignTopicService campaignTopicService = mock(CampaignTopicService.class);
     private final CampaignProperties campaignProperties = new CampaignProperties();
-    private final CampaignBenchmarkServiceImpl service =
-            new CampaignBenchmarkServiceImpl(getterCampaign, campaignTopicService, campaignProperties);
+    private final CurrentUserService currentUserService = mock(CurrentUserService.class);
+    private final CampaignBenchmarkServiceImpl service = new CampaignBenchmarkServiceImpl(
+            getterCampaign, campaignTopicService, campaignProperties, currentUserService);
+
+    private final User owner = User.builder().id(1L).role(Role.CUSTOMER).build();
 
     /** Средняя по другим заказчикам здесь не важна — отдаём оценку из справочника как есть. */
     @BeforeEach
@@ -166,9 +174,57 @@ class CampaignBenchmarkServiceImplTest {
         assertThatThrownBy(() -> service.getSegment("NOPE")).isInstanceOf(ResponseStatusException.class);
     }
 
+    /** Черновик не опубликован: аноним и чужой заказчик получают тот же 404, что на несуществующий номер. */
+    @Test
+    void draftSegmentIsHiddenFromStrangers() {
+        givenCampaign(topic(200_00L), 240_00L, 50_000_00L, CampaignStatus.DRAFT);
+        when(currentUserService.require())
+                .thenThrow(new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Требуется вход"))
+                .thenReturn(User.builder().id(2L).role(Role.CUSTOMER).build())
+                .thenReturn(User.builder().id(3L).role(Role.CREATOR).build());
+
+        for (String viewer : new String[]{"аноним", "чужой заказчик", "креатор"}) {
+            assertThatThrownBy(() -> service.getSegment("PUB1"), viewer)
+                    .isInstanceOfSatisfying(ResponseStatusException.class,
+                            e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
+        }
+        verify(getterCampaign, never()).getSegmentStats(anyString(), anyString(), anyLong(), anyLong());
+    }
+
+    /** Мастер показывает сегмент своему заказчику ещё до запуска — ему черновик виден. */
+    @Test
+    void draftSegmentIsVisibleToOwnerAndAdmin() {
+        givenCampaign(topic(200_00L), 240_00L, 50_000_00L, CampaignStatus.DRAFT);
+        when(getterCampaign.getSegmentStats("TECH", "PUB1", 240_00L, 50_000_00L))
+                .thenReturn(new CampaignSegmentStats(8, 200_00L, 100_000_00L, 6, 1));
+        when(currentUserService.require())
+                .thenReturn(owner)
+                .thenReturn(User.builder().id(9L).role(Role.ADMIN).build());
+
+        assertThat(service.getSegment("PUB1").rate().kopecks()).isEqualTo(240_00L);
+        assertThat(service.getSegment("PUB1").rate().kopecks()).isEqualTo(240_00L);
+    }
+
+    @Test
+    void publishedSegmentNeedsNoLogin() {
+        for (CampaignStatus status : new CampaignStatus[]{
+                CampaignStatus.ACTIVE, CampaignStatus.PAUSED, CampaignStatus.COMPLETED}) {
+            givenCampaign(null, 180_00L, 50_000_00L, status);
+
+            assertThat(service.getSegment("PUB1").rate().kopecks()).as("статус %s", status).isEqualTo(180_00L);
+        }
+        verify(currentUserService, never()).require();
+    }
+
     private void givenCampaign(CampaignTopic topic, Long rate, Long budget) {
+        givenCampaign(topic, rate, budget, CampaignStatus.ACTIVE);
+    }
+
+    private void givenCampaign(CampaignTopic topic, Long rate, Long budget, CampaignStatus status) {
         Campaign campaign = Campaign.builder()
                 .publicId("PUB1")
+                .customer(owner)
+                .status(status)
                 .topic(topic)
                 .ratePerThousandKopecks(rate)
                 .budgetKopecks(budget)

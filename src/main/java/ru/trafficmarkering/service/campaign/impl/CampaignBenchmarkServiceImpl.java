@@ -9,14 +9,18 @@ import ru.trafficmarkering.config.CampaignProperties;
 import ru.trafficmarkering.dto.campaign.CampaignBenchmarkDTO;
 import ru.trafficmarkering.dto.campaign.CampaignSegmentDTO;
 import ru.trafficmarkering.dto.campaign.CampaignSegmentMetricDTO;
+import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.campaign.Campaign;
+import ru.trafficmarkering.model.campaign.CampaignStatus;
 import ru.trafficmarkering.model.campaign.CampaignTopic;
 import ru.trafficmarkering.repository.CampaignSegmentStats;
 import ru.trafficmarkering.repository.GetterCampaign;
+import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.campaign.CampaignBenchmarkService;
 import ru.trafficmarkering.service.campaign.CampaignTopicService;
 
 import java.util.List;
+import java.util.Objects;
 
 @Service
 @RequiredArgsConstructor
@@ -34,6 +38,7 @@ class CampaignBenchmarkServiceImpl implements CampaignBenchmarkService {
     private final GetterCampaign getterCampaign;
     private final CampaignTopicService campaignTopicService;
     private final CampaignProperties campaignProperties;
+    private final CurrentUserService currentUserService;
 
     @Override
     @Transactional(readOnly = true)
@@ -49,7 +54,10 @@ class CampaignBenchmarkServiceImpl implements CampaignBenchmarkService {
     @Override
     @Transactional(readOnly = true)
     public CampaignSegmentDTO getSegment(String publicId) {
+        // Черновик не опубликован: чужим — тот же 404, что на несуществующий номер, как у публичной карточки.
+        // Его заказчику сегмент нужен в мастере ещё до запуска — JwtAuthFilter опознаёт токен и на публичных ручках
         Campaign campaign = getterCampaign.getByPublicId(publicId)
+                .filter(found -> found.getStatus() != CampaignStatus.DRAFT || canSeeDraft(found))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "Объявление не найдено: " + publicId));
         Long rate = positiveOrNull(campaign.getRatePerThousandKopecks());
@@ -77,6 +85,17 @@ class CampaignBenchmarkServiceImpl implements CampaignBenchmarkService {
                 metric(budget, stats.medianBudgetKopecks(), stats.lowerBudget(), stats.campaigns(), comparable),
                 marketRate,
                 diffPercent(rate, marketRate));
+    }
+
+    private boolean canSeeDraft(Campaign draft) {
+        User viewer;
+        try {
+            viewer = currentUserService.require();
+        } catch (ResponseStatusException anonymous) {
+            return false;
+        }
+        return viewer.getRole().isAdmin()
+                || draft.getCustomer() != null && Objects.equals(draft.getCustomer().getId(), viewer.getId());
     }
 
     private static CampaignSegmentMetricDTO metric(Long value, Long median, long lower, long campaigns,

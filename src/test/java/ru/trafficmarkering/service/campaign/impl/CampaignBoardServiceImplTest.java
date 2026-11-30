@@ -3,6 +3,7 @@ package ru.trafficmarkering.service.campaign.impl;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.dto.campaign.CampaignBoardDTO;
 import ru.trafficmarkering.dto.campaign.CampaignDTO;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
@@ -62,6 +63,21 @@ class CampaignBoardServiceImplTest {
 
             assertEquals(publicId, card.publicId(), "карточка в статусе " + status);
         }
+    }
+
+    /** Исчерпанный бюджет: платить за новые ролики нечем — на доске оффер собирал бы бесплатную работу. */
+    @Test
+    void board_hidesCampaignsWithExhaustedBudget() {
+        Campaign open = campaign("OPEN0000", CampaignStatus.ACTIVE);
+        Campaign almost = campaign("ALMOST00", CampaignStatus.ACTIVE);
+        almost.setSpentKopecks(almost.getBudgetKopecks() - 1);
+        Campaign spent = campaign("SPENT000", CampaignStatus.ACTIVE);
+        spent.setSpentKopecks(spent.getBudgetKopecks());
+        when(getterCampaign.getActive()).thenReturn(List.of(open, almost, spent));
+
+        List<String> board = service.getBoard().stream().map(CampaignBoardDTO::publicId).toList();
+
+        assertEquals(List.of("OPEN0000", "ALMOST00"), board);
     }
 
     private Campaign campaign(String publicId, CampaignStatus status) {

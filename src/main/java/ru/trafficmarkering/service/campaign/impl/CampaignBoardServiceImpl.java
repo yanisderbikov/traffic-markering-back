@@ -37,7 +37,11 @@ class CampaignBoardServiceImpl implements CampaignBoardService {
     @Override
     @Transactional(readOnly = true)
     public List<CampaignBoardDTO> getBoard() {
-        List<Campaign> campaigns = getterCampaign.getActive();
+        // Исчерпанный бюджет — оффер, за который уже нечем платить: на доске он собирал бы отклики
+        // на бесплатную работу. Статус не меняем — освободится бюджет (отказ, правка суммы), и он вернётся
+        List<Campaign> campaigns = getterCampaign.getActive().stream()
+                .filter(campaign -> campaign.remainingKopecks() > 0)
+                .toList();
         Map<Long, CustomerProfile> profiles = customerProfiles(campaigns);
         return campaigns.stream()
                 .map(campaign -> CampaignBoardDTO.from(campaign,
