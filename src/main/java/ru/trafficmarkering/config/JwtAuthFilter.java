@@ -13,6 +13,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 import org.springframework.web.filter.OncePerRequestFilter;
 import ru.trafficmarkering.model.Role;
+import ru.trafficmarkering.repository.UserRepository;
 import ru.trafficmarkering.service.auth.JwtTokenService;
 
 import java.io.IOException;
@@ -22,6 +23,8 @@ import java.util.List;
  * Единая точка разбора токенов: JWT пользователя и общий межсервисный секрет.
  * Фильтр только опознаёт, кто пришёл, и кладёт роль в контекст —
  * решение «пускать или нет» принимает WebSecurityConfig.
+ * Роль пользователя берётся из базы, а не из токена: токен живёт неделю и не отзывается,
+ * а смена роли или переименование учётки должны действовать сразу.
  */
 @Component
 @RequiredArgsConstructor
@@ -33,6 +36,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
     private static final String PREFIX = "Bearer ";
 
     private final JwtTokenService jwtTokenService;
+    private final UserRepository userRepository;
 
     @Override
     protected void doFilterInternal(
@@ -48,9 +52,12 @@ public class JwtAuthFilter extends OncePerRequestFilter {
                 || jwtTokenService.isServiceToken(bearer)) {
             authenticate("service", Role.SERVICE);
         } else if (StringUtils.hasText(bearer) && jwtTokenService.isValid(bearer)) {
-            Role role = jwtTokenService.getRole(bearer);
-            if (role != null) {
-                authenticate(jwtTokenService.getUsername(bearer), role);
+            // Учётки с логином из токена нет (удалена или почта стала логином вместо tg:<id>) —
+            // запрос идёт анонимным. Ошибку базы не глушим: 401 разлогинил бы фронт из-за сбоя
+            String username = jwtTokenService.getUsername(bearer);
+            if (StringUtils.hasText(username)) {
+                userRepository.findByUsername(username)
+                        .ifPresent(user -> authenticate(user.getUsername(), user.getRole()));
             }
         }
 
