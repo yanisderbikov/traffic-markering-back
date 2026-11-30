@@ -12,10 +12,14 @@ import ru.trafficmarkering.dto.campaign.CampaignDTO;
 import ru.trafficmarkering.dto.campaign.CampaignStatusUpdateRequestDTO;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
+import ru.trafficmarkering.model.application.Application;
+import ru.trafficmarkering.model.application.ApplicationStatus;
 import ru.trafficmarkering.model.application.Platform;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.campaign.CampaignStatus;
 import ru.trafficmarkering.model.campaign.CampaignTopic;
+import ru.trafficmarkering.model.campaign.PaymentModel;
+import ru.trafficmarkering.model.campaign.ViewRegion;
 import ru.trafficmarkering.repository.CampaignDeleter;
 import ru.trafficmarkering.repository.GetterApplication;
 import ru.trafficmarkering.repository.GetterCampaign;
@@ -37,6 +41,7 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -313,5 +318,176 @@ class CampaignServiceImplTest {
                 new CampaignContentRateDTO("Технологии и гаджеты", 250_00L, "TECH"));
         assertThat(updated.topic()).isEqualTo("GAMING");
         assertThat(updated.ratePerThousandKopecks()).isEqualTo(250_00L);
+    }
+
+    private Campaign running(CampaignStatus status, long budgetKopecks, long minPayoutKopecks) {
+        Campaign campaign = filledDraft(budgetKopecks, minPayoutKopecks);
+        campaign.setStatus(status);
+        when(getterCampaignTopic.getByCode("TECH")).thenReturn(Optional.of(campaign.getTopic()));
+        return campaign;
+    }
+
+    /** Форма объявления как её шлёт фронт: все поля целиком, меняется только то, что поменял заказчик. */
+    private CampaignCreateUpdateRequestDTO.CampaignCreateUpdateRequestDTOBuilder sameTerms(Campaign campaign) {
+        return CampaignCreateUpdateRequestDTO.builder()
+                .title(campaign.getTitle())
+                .description(campaign.getDescription())
+                .photoKey(campaign.getPhotoKey())
+                .topic("TECH")
+                .platforms(EnumSet.of(Platform.TIKTOK))
+                .ratePerThousandKopecks(campaign.getRatePerThousandKopecks())
+                .budgetKopecks(campaign.getBudgetKopecks())
+                .minPayoutKopecks(campaign.getMinPayoutKopecks())
+                .viewRegion(campaign.getViewRegion())
+                .minPaidViews(campaign.getMinPaidViews())
+                .paymentModel(campaign.getPaymentModel())
+                .maxRewardPerVideoKopecks(campaign.getMaxRewardPerVideoKopecks());
+    }
+
+    private void hasApplications(Campaign campaign, Application... applications) {
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId())).thenReturn(List.of(applications));
+        when(getterApplication.countByCampaignId(campaign.getId())).thenReturn((long) applications.length);
+    }
+
+    private Application application(ApplicationStatus status, long creditedKopecks) {
+        return Application.builder()
+                .id(UUID.randomUUID())
+                .status(status)
+                .creditedKopecks(creditedKopecks)
+                .build();
+    }
+
+    @Test
+    void updateRefusesBudgetBelowAlreadyCreditedEvenBeforeRecalculation() {
+        // spent разошёлся с зачисленным до того, как пересчёт стал его учитывать: выплаченное заказчику не вернуть
+        Campaign active = running(CampaignStatus.ACTIVE, 50_000_00L, 1_000_00L);
+        hasApplications(active, application(ApplicationStatus.REJECTED, 20_000_00L));
+
+        assertThatThrownBy(() -> service.update(active.getId(), sameTerms(active).budgetKopecks(15_000_00L).build()))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.getReason()).isEqualTo(
+                            "Бюджет нельзя опустить ниже уже начисленного креаторам: 20\u00A0000\u00A0₽");
+                });
+        verify(walletService, never()).reallocate(any(), anyLong(), anyLong());
+    }
+
+    @Test
+    void completedCampaignReturnsRemainderBelowMinimumBudget() {
+        // Потрачено 3 000 ₽ из 50 000 ₽: после завершения заказчик забирает остаток целиком, минимум бюджета не мешает
+        Campaign completed = running(CampaignStatus.COMPLETED, 50_000_00L, 5_000_00L);
+        completed.setSpentKopecks(3_000_00L);
+        hasApplications(completed, application(ApplicationStatus.APPROVED, 3_000_00L));
+
+        service.update(completed.getId(), sameTerms(completed).budgetKopecks(3_000_00L).build());
+
+        assertThat(completed.getBudgetKopecks()).isEqualTo(3_000_00L);
+        verify(walletService).reallocate(completed, 50_000_00L, 3_000_00L);
+    }
+
+    @Test
+    void pausedCampaignStillCannotGoBelowSpent() {
+        Campaign paused = running(CampaignStatus.PAUSED, 50_000_00L, 5_000_00L);
+        paused.setSpentKopecks(3_000_00L);
+
+        assertThatThrownBy(() -> service.update(paused.getId(), sameTerms(paused).budgetKopecks(2_999_99L).build()))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
+        verify(walletService, never()).reallocate(any(), anyLong(), anyLong());
+    }
+
+    @Test
+    void pausedCampaignCannotResumeBelowMinimumBudget() {
+        // На паузе бюджет опустили до потраченного — снова запустить его можно только с минимальным бюджетом
+        Campaign paused = running(CampaignStatus.PAUSED, 3_000_00L, 300_00L);
+
+        assertThatThrownBy(() -> service.updateStatus(paused.getId(),
+                CampaignStatusUpdateRequestDTO.builder().status(CampaignStatus.ACTIVE).build()))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.getReason()).isEqualTo("Минимальный бюджет объявления — 10\u00A0000\u00A0₽");
+                });
+        verify(saverCampaign, never()).save(any());
+    }
+
+    @Test
+    void activeCampaignStillCannotShrinkBelowMinimumBudget() {
+        Campaign active = running(CampaignStatus.ACTIVE, 50_000_00L, 300_00L);
+
+        assertThatThrownBy(() -> service.update(active.getId(), sameTerms(active).budgetKopecks(3_000_00L).build()))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.getReason()).isEqualTo("Минимальный бюджет объявления — 10\u00A0000\u00A0₽");
+                });
+    }
+
+    @Test
+    void updateRefusesTighteningPayTermsOfSubmittedVideos() {
+        Campaign active = running(CampaignStatus.ACTIVE, 50_000_00L, 1_000_00L);
+        active.setMinPaidViews(1_000L);
+        hasApplications(active, application(ApplicationStatus.APPROVED, 0L));
+
+        assertThatThrownBy(() -> service.update(active.getId(), sameTerms(active).minPaidViews(5_000L).build()))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+                    assertThat(e.getReason()).contains("порог оплачиваемых просмотров");
+                });
+        assertThatThrownBy(() -> service.update(active.getId(),
+                sameTerms(active).viewRegion(ViewRegion.CIS).build()))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+                    assertThat(e.getReason()).contains("регион просмотров");
+                });
+        assertThat(active.getMinPaidViews()).isEqualTo(1_000L);
+        assertThat(active.getViewRegion()).isEqualTo(ViewRegion.WORLD);
+        verify(campaignAccrualService, never()).recalculate(any(Campaign.class));
+        verify(walletService, never()).reallocate(any(), anyLong(), anyLong());
+    }
+
+    @Test
+    void updateRefusesLoweringPerVideoCapOfSubmittedWorks() {
+        Campaign active = running(CampaignStatus.ACTIVE, 50_000_00L, 1_000_00L);
+        active.setPaymentModel(PaymentModel.SNAPSHOT);
+        active.setMaxRewardPerVideoKopecks(5_000_00L);
+        hasApplications(active, application(ApplicationStatus.PENDING, 0L));
+
+        assertThatThrownBy(() -> service.update(active.getId(),
+                sameTerms(active).maxRewardPerVideoKopecks(500_00L).build()))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+                    assertThat(e.getReason()).contains("потолок вознаграждения за ролик");
+                });
+        assertThat(active.getMaxRewardPerVideoKopecks()).isEqualTo(5_000_00L);
+
+        // Поднять потолок можно: креаторы от этого только выигрывают
+        service.update(active.getId(), sameTerms(active).maxRewardPerVideoKopecks(6_000_00L).build());
+        assertThat(active.getMaxRewardPerVideoKopecks()).isEqualTo(6_000_00L);
+    }
+
+    @Test
+    void updateAllowsLooseningPayTermsOfSubmittedVideos() {
+        Campaign active = running(CampaignStatus.ACTIVE, 50_000_00L, 1_000_00L);
+        active.setMinPaidViews(5_000L);
+        active.setViewRegion(ViewRegion.CIS);
+        hasApplications(active, application(ApplicationStatus.APPROVED, 0L));
+
+        service.update(active.getId(), sameTerms(active).minPaidViews(1_000L).viewRegion(ViewRegion.WORLD).build());
+
+        assertThat(active.getMinPaidViews()).isEqualTo(1_000L);
+        assertThat(active.getViewRegion()).isEqualTo(ViewRegion.WORLD);
+        verify(campaignAccrualService).recalculate(active);
+    }
+
+    @Test
+    void updateAllowsTighteningPayTermsWithoutSubmittedVideos() {
+        // Взятые в работу без ролика и отклонённые по условиям объявления ещё не посчитаны
+        Campaign active = running(CampaignStatus.ACTIVE, 50_000_00L, 1_000_00L);
+        hasApplications(active, application(ApplicationStatus.IN_PROGRESS, 0L),
+                application(ApplicationStatus.REJECTED, 0L));
+
+        service.update(active.getId(), sameTerms(active).minPaidViews(5_000L).viewRegion(ViewRegion.CIS).build());
+
+        assertThat(active.getMinPaidViews()).isEqualTo(5_000L);
+        assertThat(active.getViewRegion()).isEqualTo(ViewRegion.CIS);
     }
 }
