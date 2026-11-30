@@ -90,4 +90,14 @@ class WalletManager implements GetterWallet, SaverWallet {
             throw new RuntimeException("Database exception", e);
         }
     }
+
+    @Override
+    public void createIfAbsent(Long userId) {
+        try {
+            walletRepo.insertIfAbsent(userId);
+        } catch (Exception e) {
+            log.error(e);
+            throw new RuntimeException("Database exception", e);
+        }
+    }
 }
