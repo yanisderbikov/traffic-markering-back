@@ -138,6 +138,40 @@ class ScrapeCreatorsApiTest {
                 372864L, 4043L, 358L, null, null, Instant.parse("2019-02-22T11:19:54Z")));
     }
 
+    /** Без viewCountInt просмотры берутся из текста, но только из полной записи: «1.2M» — не 12 просмотров. */
+    @Test
+    void youtubeViewsFromTextOnlyWhenWrittenInFull() {
+        String abbreviated = "https://www.youtube.com/shorts/abbrev";
+        when(client.get("/v1/youtube/video", Map.of("url", abbreviated))).thenReturn(Map.of(
+                "success", true, "id", "abbrev", "viewCountText", "1.2M views",
+                "channel", Map.of("id", "UC1", "handle", "a")));
+        String full = "https://www.youtube.com/shorts/full";
+        when(client.get("/v1/youtube/video", Map.of("url", full))).thenReturn(Map.of(
+                "success", true, "id", "full", "viewCountText", "1,234,567 views",
+                "channel", Map.of("id", "UC1", "handle", "a")));
+
+        assertThat(api.video(Platform.YOUTUBE_SHORTS, abbreviated).views()).isNull();
+        assertThat(api.video(Platform.YOUTUBE_SHORTS, full).views()).isEqualTo(1_234_567L);
+    }
+
+    @Test
+    void fullCountAcceptsOnlyCompleteNumbers() {
+        assertThat(ScrapeCreatorsApi.fullCount("372864")).isEqualTo(372_864L);
+        assertThat(ScrapeCreatorsApi.fullCount("1,234,567 views")).isEqualTo(1_234_567L);
+        assertThat(ScrapeCreatorsApi.fullCount("1 view")).isEqualTo(1L);
+        assertThat(ScrapeCreatorsApi.fullCount("1\u00A0234\u00A0567\u00A0просмотров")).isEqualTo(1_234_567L);
+        assertThat(ScrapeCreatorsApi.fullCount(" 12 345 Views ")).isEqualTo(12_345L);
+
+        assertThat(ScrapeCreatorsApi.fullCount("1.2M views")).isNull();
+        assertThat(ScrapeCreatorsApi.fullCount("110K views")).isNull();
+        assertThat(ScrapeCreatorsApi.fullCount("110 тыс. просмотров")).isNull();
+        assertThat(ScrapeCreatorsApi.fullCount("1,2 млн просмотров")).isNull();
+        assertThat(ScrapeCreatorsApi.fullCount("1,234.567 views")).isNull();
+        assertThat(ScrapeCreatorsApi.fullCount("No views")).isNull();
+        assertThat(ScrapeCreatorsApi.fullCount("99999999999999999999 views")).isNull();
+        assertThat(ScrapeCreatorsApi.fullCount(null)).isNull();
+    }
+
     /** Свой ScrapeCreators не отдаёт is_private, когда embed профиля пуст: закрыт профиль или нет — неизвестно. */
     @Test
     void instagramPrivacyIsUnknownWithoutFlag() {

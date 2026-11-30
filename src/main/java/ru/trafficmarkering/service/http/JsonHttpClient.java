@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.util.MultiValueMap;
 import org.springframework.util.StringUtils;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.net.URLEncoder;
@@ -27,6 +28,7 @@ public class JsonHttpClient {
             };
     private static final int CONNECT_TIMEOUT_MS = 5_000;
     private static final int READ_TIMEOUT_MS = 10_000;
+    private static final int MAX_ERROR_BODY = 300;
 
     private final RestClient restClient = RestClient.builder()
             .requestFactory(requestFactory())
@@ -51,7 +53,7 @@ public class JsonHttpClient {
         } catch (ResponseStatusException e) {
             throw e;
         } catch (Exception e) {
-            log.error("Запрос к {} не удался: {}", platformName, url, e);
+            logFailure(platformName, url, e);
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
                     platformName + " не ответил на запрос, попробуйте позже");
         }
@@ -70,7 +72,7 @@ public class JsonHttpClient {
         } catch (ResponseStatusException e) {
             throw e;
         } catch (Exception e) {
-            log.error("Запрос к {} не удался: {}", platformName, url, e);
+            logFailure(platformName, url, e);
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
                     platformName + " не ответил на запрос, попробуйте позже");
         }
@@ -88,10 +90,30 @@ public class JsonHttpClient {
         } catch (ResponseStatusException e) {
             throw e;
         } catch (Exception e) {
-            log.error("Запрос к {} не удался: {}", platformName, url, e);
+            logFailure(platformName, url, e);
             throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
                     platformName + " не отдал данные, попробуйте позже");
         }
+    }
+
+    /**
+     * В адресе бывают секреты (client_secret и токены креаторов у Instagram, key у YouTube), поэтому адрес
+     * и причину пишем через маску. Само исключение логгеру не отдаём: у таймаута в сообщении
+     * «I/O error on GET request for "…"» тот же адрес целиком, и стектрейс вывел бы его без маски.
+     */
+    private static void logFailure(String platformName, String url, Exception e) {
+        String reason = e instanceof RestClientResponseException response
+                ? "HTTP " + response.getStatusCode().value() + " " + abbreviate(response.getResponseBodyAsString())
+                : e.getClass().getSimpleName() + ": " + e.getMessage();
+        log.error("Запрос к {} не удался: {} — {}", platformName, UrlSecrets.mask(url), UrlSecrets.mask(reason));
+    }
+
+    private static String abbreviate(String body) {
+        if (body == null || body.isBlank()) {
+            return "без описания";
+        }
+        String compact = body.replaceAll("\\s+", " ").trim();
+        return compact.length() > MAX_ERROR_BODY ? compact.substring(0, MAX_ERROR_BODY) + "…" : compact;
     }
 
     private static byte[] encodeForm(MultiValueMap<String, String> form) {

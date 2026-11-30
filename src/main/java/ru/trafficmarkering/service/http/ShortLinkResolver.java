@@ -96,7 +96,8 @@ public class ShortLinkResolver {
                 Thread.currentThread().interrupt();
                 return current;
             } catch (Exception e) {
-                log.debug("Короткая ссылка {} не развернулась: {}", current, e.getMessage());
+                log.debug("Короткая ссылка {} не развернулась: {}",
+                        UrlSecrets.mask(current), UrlSecrets.mask(e.getMessage()));
                 return current;
             }
         }
