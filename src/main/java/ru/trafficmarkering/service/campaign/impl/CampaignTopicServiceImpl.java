@@ -11,12 +11,15 @@ import ru.trafficmarkering.dto.campaign.CampaignTopicDTO;
 import ru.trafficmarkering.model.campaign.CampaignTopic;
 import ru.trafficmarkering.repository.GetterCampaignTopic;
 import ru.trafficmarkering.repository.SaverCampaignTopic;
+import ru.trafficmarkering.repository.TopicRateStats;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.campaign.CampaignTopicService;
 import ru.trafficmarkering.util.PublicIdGenerator;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.regex.Pattern;
 
 @Service
@@ -26,6 +29,15 @@ class CampaignTopicServiceImpl implements CampaignTopicService {
     static final int POPULAR_LIMIT = 10;
     static final int SEARCH_LIMIT_MAX = 20;
     static final int NAME_MIN_LENGTH = 2;
+
+    /**
+     * Меньше трёх объявлений — средняя по ним не говорит о рынке и выдаёт ставку конкретного
+     * конкурента; тогда показываем оценку из справочника.
+     */
+    static final int MIN_RATED_CAMPAIGNS = 3;
+
+    /** Рекомендуем на 5% выше средней: такие задачи креаторы разбирают охотнее. */
+    static final int RECOMMENDED_MARKUP_PERCENT = 5;
 
     /** Без эмодзи, ссылок и прочего мусора: тематику увидят другие заказчики в поиске. */
     private static final Pattern ALLOWED_NAME = Pattern.compile("[\\p{L}\\p{N} .,&+/()«»'\"-]+");
@@ -55,25 +67,49 @@ class CampaignTopicServiceImpl implements CampaignTopicService {
         String normalized = CampaignTopic.normalize(name);
         CampaignTopic existing = getterCampaignTopic.getByNormalizedName(normalized).orElse(null);
         if (existing != null) {
-            return CampaignTopicDTO.from(existing);
+            return withAverages(List.of(existing), null).getFirst();
         }
         try {
-            return CampaignTopicDTO.from(saverCampaignTopic.save(CampaignTopic.builder()
+            return withAverages(List.of(saverCampaignTopic.save(CampaignTopic.builder()
                     .code(PublicIdGenerator.generateUnique(getterCampaignTopic::existsByCode))
                     .name(name)
                     .normalizedName(normalized)
                     .createdBy(currentUserService.require().getId())
-                    .build()));
+                    .build())), null).getFirst();
         } catch (DataIntegrityViolationException e) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Такую тематику только что добавили — найдите её поиском");
         }
     }
 
+    @Override
+    @Transactional(readOnly = true)
+    public List<CampaignTopicDTO> withAverages(Collection<CampaignTopic> topics, String excludedPublicId) {
+        Map<String, TopicRateStats> rates = getterCampaignTopic.getAverageRates(
+                topics.stream().map(CampaignTopic::getCode).toList(), excludedPublicId);
+        return topics.stream().map(topic -> toDTO(topic, rates.get(topic.getCode()))).toList();
+    }
+
     private List<CampaignTopicDTO> find(String normalizedQuery, int limit) {
-        return getterCampaignTopic.search(normalizedQuery, limit).stream()
-                .map(CampaignTopicDTO::from)
-                .toList();
+        return withAverages(getterCampaignTopic.search(normalizedQuery, limit), null);
+    }
+
+    private static CampaignTopicDTO toDTO(CampaignTopic topic, TopicRateStats rates) {
+        boolean byCampaigns = rates != null && rates.campaigns() >= MIN_RATED_CAMPAIGNS;
+        // Long.valueOf обязателен: с примитивом тернарник распакует null из справочника в NPE
+        Long average = byCampaigns
+                ? Long.valueOf(rates.averageRatePerThousandKopecks())
+                : topic.getAverageRatePerThousandKopecks();
+        return new CampaignTopicDTO(topic.getCode(), topic.getName(), average,
+                byCampaigns ? rates.campaigns() : 0L, recommended(average));
+    }
+
+    /** Средняя + 5%, до целого рубля: 200 ₽ → 210 ₽, 143 ₽ → 150,15 ₽ → 150 ₽. */
+    static Long recommended(Long average) {
+        if (average == null || average <= 0) {
+            return null;
+        }
+        return Math.round(average * (100 + RECOMMENDED_MARKUP_PERCENT) / 100.0 / 100.0) * 100;
     }
 
     /**

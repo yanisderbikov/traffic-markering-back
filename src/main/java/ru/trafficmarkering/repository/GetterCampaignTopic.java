@@ -2,7 +2,9 @@ package ru.trafficmarkering.repository;
 
 import ru.trafficmarkering.model.campaign.CampaignTopic;
 
+import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 public interface GetterCampaignTopic {
@@ -20,4 +22,11 @@ public interface GetterCampaignTopic {
      * Пустая подстрока — просто самые популярные.
      */
     List<CampaignTopic> search(String normalizedQuery, int limit);
+
+    /**
+     * Средние ставки других заказчиков по тематикам; тематики без единой ставки в ответ не попадают.
+     *
+     * @param excludedPublicId своё объявление, его ставка в среднюю не входит; null — исключать нечего
+     */
+    Map<String, TopicRateStats> getAverageRates(Collection<String> codes, String excludedPublicId);
 }

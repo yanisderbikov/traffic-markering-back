@@ -16,6 +16,8 @@ import ru.trafficmarkering.repository.GetterCampaign;
 import ru.trafficmarkering.service.campaign.CampaignBenchmarkService;
 import ru.trafficmarkering.service.campaign.CampaignTopicService;
 
+import java.util.List;
+
 @Service
 @RequiredArgsConstructor
 class CampaignBenchmarkServiceImpl implements CampaignBenchmarkService {
@@ -62,7 +64,9 @@ class CampaignBenchmarkServiceImpl implements CampaignBenchmarkService {
         CampaignSegmentStats stats = getterCampaign.getSegmentStats(topic.getCode(), campaign.getPublicId(),
                 rate != null ? rate : 0L, budget != null ? budget : 0L);
         boolean comparable = stats.campaigns() >= MIN_SEGMENT_CAMPAIGNS;
-        Long marketRate = topic.getAverageRatePerThousandKopecks();
+        // Средняя — по другим заказчикам, без этого объявления: иначе оно сравнивается само с собой
+        Long marketRate = campaignTopicService.withAverages(List.of(topic), campaign.getPublicId())
+                .getFirst().averageRatePerThousandKopecks();
         return new CampaignSegmentDTO(
                 topic.getCode(),
                 topic.getName(),
