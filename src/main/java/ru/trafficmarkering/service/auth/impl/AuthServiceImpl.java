@@ -25,6 +25,8 @@ import ru.trafficmarkering.service.email.EmailTemplate;
 import ru.trafficmarkering.service.partner.PartnerService;
 import ru.trafficmarkering.service.user.AccountProvisioningService;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
@@ -38,6 +40,9 @@ class AuthServiceImpl implements AuthService {
 
     private static final Duration CODE_TTL = Duration.ofMinutes(10);
     private static final Duration RESEND_COOLDOWN = Duration.ofSeconds(30);
+    /** Каждый новый код даёт ещё MAX_ATTEMPTS попыток, поэтому выпуск кодов на почту тоже ограничен */
+    private static final Duration ISSUE_WINDOW = Duration.ofHours(1);
+    private static final int MAX_CODES_PER_WINDOW = 5;
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final UserRepository userRepository;
@@ -94,8 +99,10 @@ class AuthServiceImpl implements AuthService {
         sendCode(email);
     }
 
+    // Без общей транзакции намеренно: попытка списывается в REQUIRES_NEW, и внутри внешней транзакции
+    // каждый запрос держал бы два соединения — пачка параллельных переборов выбрала бы весь пул.
+    // Шаги и так атомарны по одному: попытка, погашение кода, отметка о подтверждении почты
     @Override
-    @Transactional
     public AuthResponseDTO verify(String rawEmail, String rawCode) {
         String email = User.normalizeEmail(rawEmail);
         String code = rawCode == null ? "" : rawCode.trim();
@@ -122,8 +129,8 @@ class AuthServiceImpl implements AuthService {
         sendCode(email);
     }
 
+    // Без общей транзакции — по той же причине, что и verify
     @Override
-    @Transactional
     public AuthResponseDTO confirmEmailLink(String rawEmail, String rawCode) {
         User user = currentUserService.require();
         String email = User.normalizeEmail(rawEmail);
@@ -167,18 +174,20 @@ class AuthServiceImpl implements AuthService {
         if (loginCode.isExpired()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Код истёк. Запросите новый.");
         }
-        if (loginCode.getAttempts() >= LoginCode.MAX_ATTEMPTS) {
+        // Попытку списываем до сравнения и при любом исходе: иначе параллельные запросы прочитали бы
+        // один и тот же счётчик и перебирали код сверх лимита. Сущность в памяти не трогаем —
+        // её сохранение перезаписало бы счётчик устаревшим значением
+        if (!loginCodeStore.reserveAttempt(loginCode.getId())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Слишком много попыток. Запросите новый код.");
         }
-        if (!loginCode.getCode().equals(code)) {
-            loginCode.setAttempts(loginCode.getAttempts() + 1);
-            loginCodeStore.save(loginCode);
+        if (!MessageDigest.isEqual(loginCode.getCode().getBytes(StandardCharsets.UTF_8),
+                code.getBytes(StandardCharsets.UTF_8))) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Неверный код. Проверьте письмо.");
         }
-
-        loginCode.setUsed(true);
-        loginCodeStore.save(loginCode);
+        if (!loginCodeStore.markUsed(loginCode.getId())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Код уже использован. Запросите новый.");
+        }
     }
 
     private Set<CabinetTab> tabsOf(User user) {
@@ -197,6 +206,11 @@ class AuthServiceImpl implements AuthService {
                 && existing.get().getCreatedAt().isAfter(Instant.now().minus(RESEND_COOLDOWN))) {
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
                     "Код уже отправлен. Проверьте почту или запросите новый через 30 секунд.");
+        }
+        if (loginCodeStore.countIssuedSince(email, Instant.now().minus(ISSUE_WINDOW)) >= MAX_CODES_PER_WINDOW) {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+                    "Код на эту почту уже отправляли " + MAX_CODES_PER_WINDOW + " раз за час. "
+                            + "Проверьте папку «Спам» или попробуйте позже.");
         }
 
         String code = String.format("%06d", RANDOM.nextInt(1_000_000));
