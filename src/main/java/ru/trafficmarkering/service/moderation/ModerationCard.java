@@ -117,6 +117,33 @@ final class ModerationCard {
         return body + "\n\n" + verdict;
     }
 
+    /**
+     * Итог под видео: подпись не длиннее {@link #CAPTION_LIMIT}, иначе Telegram откажет в правке и решение
+     * на карточке не появится. Не влезает — обрезаем свою причину отказа (целиком её видно в чате и на сайте).
+     */
+    static String closedCaption(String text, ApplicationStatus decision, String reason) {
+        String full = closed(text, verdict(decision, reason));
+        if (reason == null || visibleLength(full) <= CAPTION_LIMIT) {
+            return full;
+        }
+        int room = CAPTION_LIMIT - visibleLength(closed(text, verdict(decision, ""))) - 1;
+        if (room < 1) {
+            return closed(text, verdict(decision, null));
+        }
+        String cut = reason.substring(0, room);
+        if (Character.isHighSurrogate(cut.charAt(cut.length() - 1))) {
+            cut = cut.substring(0, cut.length() - 1);
+        }
+        return closed(text, verdict(decision, cut.strip() + "…"));
+    }
+
+    /** Сколько символов подписи насчитает Telegram: теги не в счёт, сущность — один символ */
+    static int visibleLength(String html) {
+        return html.replaceAll("<[^>]+>", "")
+                .replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&")
+                .length();
+    }
+
     static String verdict(ApplicationStatus decision, String reason) {
         if (decision == ApplicationStatus.APPROVED) {
             return "✅ <b>Принято</b>";
