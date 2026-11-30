@@ -11,6 +11,7 @@ import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
+import ru.trafficmarkering.service.auth.telegram.TelegramAttachRejectedEvent;
 import ru.trafficmarkering.service.auth.telegram.TelegramAuthService;
 import ru.trafficmarkering.service.auth.telegram.TelegramAuthService.BotStep;
 import ru.trafficmarkering.service.auth.telegram.TelegramAuthService.TgUser;
@@ -39,6 +40,9 @@ public class TelegramAuthBot {
 
     static final String CALLBACK_PREFIX = "au:";
     static final String LOGIN_CALLBACK = "al";
+    /** Привязка по почте не заменяет уже привязанный Telegram (409 на /telegram/attach) */
+    static final String ANOTHER_TELEGRAM_HINT =
+            "Если к аккаунту уже привязан другой Telegram, этот не привяжется — сначала отвяжите старый в профиле.";
 
     private final TelegramClient client;
     private final TelegramAuthService auth;
@@ -130,6 +134,21 @@ public class TelegramAuthBot {
                         List.of(button("🔐 Войти в браузере", LOGIN_CALLBACK)))));
     }
 
+    /**
+     * Вошли на сайте по почте, а Telegram не привязался: у учётки уже есть другой.
+     * Сайт этот ответ может не показать, а здесь человек ждёт «Готово» после «У меня есть аккаунт».
+     * Учётку не называем: ссылку на сайт мог переслать посторонний, и этот чат — его.
+     */
+    @Async
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_ROLLBACK, fallbackExecution = true)
+    public void onAttachRejected(TelegramAttachRejectedEvent event) {
+        send(event.telegramId(), null, "⚠️ <b>Telegram не привязан</b>\n\n"
+                + "На сайте вошли по почте в аккаунт, к которому уже привязан другой Telegram, — "
+                + "заменять его мы не стали.\n\n"
+                + "Если это ваш аккаунт: отвяжите старый Telegram в профиле на сайте, "
+                + "затем отправьте здесь /login и снова нажмите «У меня есть аккаунт».", null);
+    }
+
     private String appUrl() {
         return (siteUrl == null ? "" : siteUrl.replaceAll("/+$", "")) + "/app";
     }
@@ -143,7 +162,7 @@ public class TelegramAuthBot {
             case CONFIRM_LOGIN -> send(chatId, messageId, "🔐 <b>Вход на сайт Offer</b>\n\n"
                     + "Аккаунт: <b>" + escape(step.user().getName()) + "</b>" + account(step.user()) + "\n"
                     + (step.clientInfo() != null ? "Устройство: " + escape(step.clientInfo()) + "\n" : "")
-                    + "\nЕсли вы не нажимали «Войти через Telegram» на сайте" + siteHost()
+                    + "\nЕсли вы не нажимали " + siteButton(step) + " на сайте" + siteHost()
                     + " — нажмите «Это не я».",
                     keyboard(List.of(List.of(button("✅ Войти", cb(step, "ok")), button("Это не я", cb(step, "no"))))));
             case CHOOSE_ACCOUNT -> send(chatId, messageId,
@@ -155,7 +174,8 @@ public class TelegramAuthBot {
                     : "Сюда будут приходить уведомления о роликах по вашим кампаниям."), null);
             case SITE_USE_EMAIL -> send(chatId, messageId, "Telegram подтверждён.\n\n"
                     + "Вернитесь на сайт и войдите по почте — после входа этот Telegram привяжется к вашему аккаунту, "
-                    + "и дальше можно будет входить через него.", null);
+                    + "и дальше можно будет входить через него.\n\n"
+                    + ANOTHER_TELEGRAM_HINT, null);
             case LOGIN_LINK -> send(chatId, messageId, "👋 Вы вошли как <b>" + escape(step.user().getName()) + "</b>"
                     + account(step.user()) + ".\n\n"
                     + "«Открыть Offer» — кабинет прямо в Telegram, входить не нужно.\n"
@@ -163,7 +183,7 @@ public class TelegramAuthBot {
                     keyboard(List.of(List.of(appButton("📱 Открыть Offer", appUrl())),
                             List.of(urlButton("🔐 Войти в браузере", step.url())))));
             case EMAIL_LINK -> send(chatId, messageId, "Откройте сайт и войдите по почте — Telegram привяжется "
-                    + "к вашему аккаунту. Ссылка действует 30 минут.",
+                    + "к вашему аккаунту. Ссылка действует 30 минут.\n\n" + ANOTHER_TELEGRAM_HINT,
                     keyboard(List.of(List.of(urlButton("Войти по почте", step.url())))));
             default -> {
             }
@@ -190,10 +210,21 @@ public class TelegramAuthBot {
      * Если ссылку прислал кто-то другой, отличить его попытку от своей можно только по устройству и адресу сайта.
      */
     private String siteRequestWarning(BotStep step) {
-        return "\n\n🔐 <b>Запрос входа с сайта" + siteHost() + "</b>\n"
+        return "\n\n🔐 <b>" + (registration(step) ? "Запрос регистрации" : "Запрос входа") + " с сайта" + siteHost()
+                + "</b>\n"
                 + (step.clientInfo() != null ? "Устройство: " + escape(step.clientInfo()) + "\n" : "")
-                + "Если это не вы (вы не нажимали «Войти через Telegram» на сайте) — нажмите «Отмена»: "
+                + "Если это не вы (вы не нажимали " + siteButton(step) + " на сайте) — нажмите «Отмена»: "
                 + "иначе в аккаунт войдёт тот, кто прислал вам ссылку.";
+    }
+
+    /** Роль в попытку кладёт только страница регистрации — на входе роли нет */
+    private static boolean registration(BotStep step) {
+        return step.presetRole() != null;
+    }
+
+    /** Кнопка, которую человек нажимал на сайте: на входе и на регистрации она называется по-разному */
+    private static String siteButton(BotStep step) {
+        return registration(step) ? "«Зарегистрироваться через Telegram»" : "«Войти через Telegram»";
     }
 
     /** Адрес настоящего сайта: человек сверит его со страницей, где нажимал кнопку */

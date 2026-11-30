@@ -314,8 +314,21 @@ class TelegramAuthServiceTest {
                 .hasMessageContaining("другой Telegram");
         assertThat(identity.userOf(555L)).contains(owner);
         assertThat(identity.userOf(777L)).isEmpty();
-        verify(events, never()).publishEvent(any());
+        // Сайт 409 может не показать — об отказе узнаёт из бота тот Telegram, что нажимал «У меня есть аккаунт»
+        verify(events).publishEvent(new TelegramAttachRejectedEvent(777L));
+        verify(events, never()).publishEvent(any(TelegramLinkedEvent.class));
         verify(tasks, never()).addTask(any());
+    }
+
+    @Test
+    void siteRegistrationButtonWithLinkedTelegramKeepsRoleForBotWording() {
+        emailUser();
+        var start = service.start(Role.CREATOR, null, "Chrome, Windows");
+        var opened = service.openFromSite(idOf(start.url()), tg);
+        assertThat(opened.step()).isEqualTo(Step.CONFIRM_LOGIN);
+        assertThat(opened.presetRole()).isEqualTo(Role.CREATOR);
+        assertThat(service.decide(opened.authId(), "ok", tg).step()).isEqualTo(Step.SITE_LOGGED_IN);
+        assertThat(service.poll(start.secret()).auth().token()).isEqualTo("jwt-anya@example.com");
     }
 
     @Test
@@ -326,6 +339,7 @@ class TelegramAuthServiceTest {
         assertThat(identity.userOf(555L)).contains(owner);
         // Привязка не новая — письмо владельцу не нужно
         verify(tasks, never()).addTask(any());
+        verify(events, never()).publishEvent(any(TelegramAttachRejectedEvent.class));
     }
 
     @Test

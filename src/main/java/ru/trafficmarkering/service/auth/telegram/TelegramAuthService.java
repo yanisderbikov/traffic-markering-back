@@ -192,6 +192,8 @@ public class TelegramAuthService {
         Long current = identity.linkOf(user.getId()).map(StudioProfile::getTelegramId).orElse(null);
         // Иначе по чужой ссылке вход в учётку молча переехал бы к Telegram того, кто её прислал
         if (current != null && !current.equals(auth.getTelegramId())) {
+            // Сайт может не показать ответ: о том, что привязки не будет, бот скажет тому, кто нажимал «У меня есть аккаунт»
+            events.publishEvent(new TelegramAttachRejectedEvent(auth.getTelegramId()));
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "К аккаунту уже привязан другой Telegram — сначала отвяжите его в профиле.");
         }
@@ -284,9 +286,11 @@ public class TelegramAuthService {
         }
         remember(auth, tg);
         auths.save(auth);
-        // Устройство показываем и новичку: ссылку на регистрацию мог прислать тот, чей браузер получит токен
+        // Устройство показываем и новичку: ссылку на регистрацию мог прислать тот, чей браузер получит токен.
+        // Роль нужна и при входе: по ней бот называет кнопку, которую нажимали на сайте
         return identity.userOf(tg.id())
-                .map(user -> new BotStep(Step.CONFIRM_LOGIN, auth.getId(), user, null, null, auth.getClientInfo()))
+                .map(user -> new BotStep(Step.CONFIRM_LOGIN, auth.getId(), user, auth.getRole(), null,
+                        auth.getClientInfo()))
                 .orElseGet(() -> new BotStep(Step.CHOOSE_ACCOUNT, auth.getId(), null, auth.getRole(), null,
                         auth.getClientInfo()));
     }
