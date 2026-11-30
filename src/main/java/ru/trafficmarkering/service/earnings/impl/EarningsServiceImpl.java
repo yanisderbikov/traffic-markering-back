@@ -2,6 +2,7 @@ package ru.trafficmarkering.service.earnings.impl;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.log4j.Log4j2;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -9,6 +10,7 @@ import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.config.CommissionProperties;
 import ru.trafficmarkering.dto.earnings.CreatorWalletDTO;
 import ru.trafficmarkering.dto.earnings.PayoutCreateRequestDTO;
+import ru.trafficmarkering.dto.wallet.AmountLimits;
 import ru.trafficmarkering.dto.wallet.OperationDetailDTO;
 import ru.trafficmarkering.dto.wallet.OperationRowDTO;
 import ru.trafficmarkering.model.Role;
@@ -30,6 +32,7 @@ import ru.trafficmarkering.service.fraud.CreatorTrustService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
 import ru.trafficmarkering.service.wallet.OperationReader;
 import ru.trafficmarkering.service.wallet.WalletLedger;
+import ru.trafficmarkering.util.MoneyUtil;
 
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -56,6 +59,14 @@ class EarningsServiceImpl implements EarningsService {
     private final CommissionProperties commissionProperties;
     private final EarningsCreditor creditor;
 
+    /**
+     * Минимум одной заявки на вывод. Каждую заявку финансист переводит руками, а комиссия сети TRON за перевод
+     * USDT — порядка доллара и больше: заявки на копейки и рубли только нагружают финансиста и сжигают комиссию.
+     * Ниже {@link AmountLimits#MIN_KOPECKS} не опускается.
+     */
+    @Value("${earnings.min-payout-kopecks:50000}")
+    private long minPayoutKopecks;
+
     @Override
     @Transactional
     public CreatorWalletDTO myWallet() {
@@ -81,8 +92,10 @@ class EarningsServiceImpl implements EarningsService {
                 .mapToLong(Application::uncreditedKopecks)
                 .filter(delta -> delta > 0)
                 .sum();
+        long minPayout = minPayout();
         return new CreatorWalletDTO(creator.getId(), wallet.balance(), reserved, paidOut, earned, pending,
-                wallet.balance() > 0 && !trust.blocksCredit(),
+                wallet.balance() >= minPayout && !trust.blocksCredit(),
+                minPayout,
                 commissionProperties.getPercent(),
                 wallet.getUpdatedAt() != null ? wallet.getUpdatedAt().toString() : null);
     }
@@ -114,6 +127,12 @@ class EarningsServiceImpl implements EarningsService {
                     "Вывод недоступен: аккаунт заблокирован антифродом");
         }
         long amount = request.getAmountKopecks();
+        long minPayout = minPayout();
+        if (amount < minPayout) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Минимальная сумма вывода — " + MoneyUtil.formatRubles(minPayout)
+                            + ": каждый перевод USDT финансист делает вручную, и сеть берёт за него комиссию");
+        }
         String address = request.getTronAddress().trim();
         if (!Transfer.isTronAddress(address)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -171,8 +190,11 @@ class EarningsServiceImpl implements EarningsService {
     }
 
     /**
-     * Без общей транзакции: каждый креатор зачисляется в своей, и сбой одного только пишется в лог —
-     * остальные получают деньги этой же ночью, а его отклики доедут при следующем прогоне.
+     * Без общей транзакции: каждый креатор зачисляется в своей, и сбой одного не мешает остальным — они получают
+     * деньги этой же ночью, а его отклики доедут при следующем прогоне. Если сбой был хоть у одного креатора,
+     * прогон в конце бросает 500 со счётчиками: уже зачисленное остаётся, а ручной запуск
+     * ({@code POST /api/tech/earnings/credit}) не отвечает «всё хорошо» на неудачную ночь. Повторный запуск
+     * ничего не задваивает.
      */
     @Override
     public int creditAccrued() {
@@ -198,7 +220,17 @@ class EarningsServiceImpl implements EarningsService {
         }
         log.info("Начисления в кошельки креаторов: откликов {}, креаторов {}, ждут порога или окна {}, "
                 + "заморожено антифродом {}, креаторов со сбоем {}", credited, byCreator.size(), held, frozen, failed);
+        if (failed > 0) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "Зачисление прошло не у всех: зачислено откликов " + credited + ", сбой у " + failed
+                            + " из " + byCreator.size() + " креаторов — подробности в логе. Их отклики доедут "
+                            + "при следующем прогоне, повторный запуск ничего не задвоит");
+        }
         return credited;
+    }
+
+    private long minPayout() {
+        return Math.max(AmountLimits.MIN_KOPECKS, minPayoutKopecks);
     }
 
     private WalletTransaction requireOwnPayout(String publicId, User creator) {

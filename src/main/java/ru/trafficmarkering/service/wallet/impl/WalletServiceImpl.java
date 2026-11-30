@@ -26,6 +26,7 @@ import ru.trafficmarkering.repository.GetterWallet;
 import ru.trafficmarkering.repository.GetterWalletTransaction;
 import ru.trafficmarkering.repository.SaverTransfer;
 import ru.trafficmarkering.repository.UserRepository;
+import ru.trafficmarkering.repository.WalletTransactionFilter;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.partner.ReferralRewardService;
 import ru.trafficmarkering.service.wallet.OperationReader;
@@ -44,6 +45,10 @@ import java.util.stream.Collectors;
 class WalletServiceImpl implements WalletService {
 
     private static final Set<Role> CUSTOMER_WALLET_ROLES = EnumSet.of(Role.CUSTOMER, Role.ADMIN, Role.SUPER_ADMIN);
+
+    /** Страница журнала финансиста: сколько строк отдавать без limit и сколько можно попросить за раз */
+    static final int OPERATIONS_DEFAULT_LIMIT = 500;
+    static final int OPERATIONS_MAX_LIMIT = 2000;
 
     private final WalletLedger ledger;
     private final OperationReader operationReader;
@@ -181,34 +186,24 @@ class WalletServiceImpl implements WalletService {
 
     @Override
     @Transactional(readOnly = true)
-    public List<OperationRowDTO> operations(Long userId, WalletTransactionType type, WalletTransactionStatus status) {
+    public List<OperationRowDTO> operations(Long userId, WalletTransactionType type, WalletTransactionStatus status,
+                                            String before, Integer limit) {
         currentUserService.require(Role.FINANCE_MANAGER);
-        List<WalletTransaction> transactions = narrowestSelection(userId, type, status).stream()
-                .filter(transaction -> type == null || transaction.getType() == type)
-                .filter(transaction -> status == null || transaction.getStatus() == status)
-                .toList();
-        return operationReader.rows(transactions);
-    }
-
-    /**
-     * Самый узкий из заданных фильтров уходит в запрос к базе, остальные досеиваются в памяти уже на малой
-     * выборке: журнал растёт с каждым начислением, и тянуть его целиком ради одного заказчика нельзя.
-     * У пользователя ровно один кошелёк (wallet.user_id уникален), поэтому фильтр по нему — это его кошелёк.
-     */
-    private List<WalletTransaction> narrowestSelection(Long userId, WalletTransactionType type,
-                                                       WalletTransactionStatus status) {
-        if (userId != null) {
-            return getterWallet.getByUserId(userId)
-                    .map(wallet -> getterWalletTransaction.getByWalletId(wallet.getId()))
-                    .orElse(List.of());
+        int size = limit != null ? limit : OPERATIONS_DEFAULT_LIMIT;
+        if (size < 1 || size > OPERATIONS_MAX_LIMIT) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "limit — от 1 до " + OPERATIONS_MAX_LIMIT + " строк");
         }
-        if (type != null) {
-            return getterWalletTransaction.getByType(type);
+        WalletTransaction cursor = null;
+        if (before != null && !before.isBlank()) {
+            cursor = getterWalletTransaction.getByPublicIdWithDetails(before)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                            "before: операция " + before.trim() + " не найдена"));
         }
-        if (status != null) {
-            return getterWalletTransaction.getByStatus(status);
-        }
-        return getterWalletTransaction.getAllWithDetails();
+        // Все фильтры и размер страницы — в одном запросе к базе: журнал растёт с каждым ночным начислением,
+        // и поднимать его целиком на каждое открытие вкладки нельзя
+        return operationReader.rows(getterWalletTransaction.search(new WalletTransactionFilter(userId, type, status,
+                cursor != null ? cursor.getCreatedAt() : null, cursor != null ? cursor.getId() : null, size)));
     }
 
     @Override

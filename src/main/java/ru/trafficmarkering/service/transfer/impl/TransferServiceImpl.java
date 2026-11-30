@@ -1,6 +1,8 @@
 package ru.trafficmarkering.service.transfer.impl;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.log4j.Log4j2;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -11,6 +13,7 @@ import ru.trafficmarkering.dto.transfer.TransferRejectRequestDTO;
 import ru.trafficmarkering.dto.transfer.TransferSentRequestDTO;
 import ru.trafficmarkering.dto.wallet.OperationDetailDTO;
 import ru.trafficmarkering.dto.wallet.OperationRowDTO;
+import ru.trafficmarkering.dto.wallet.TopUpConfirmRequestDTO;
 import ru.trafficmarkering.dto.wallet.TopUpCreateRequestDTO;
 import ru.trafficmarkering.dto.wallet.TopUpPaidRequestDTO;
 import ru.trafficmarkering.dto.wallet.WalletOperationRequestDTO;
@@ -24,6 +27,7 @@ import ru.trafficmarkering.model.wallet.WalletTransactionType;
 import ru.trafficmarkering.repository.GetterTransfer;
 import ru.trafficmarkering.repository.GetterWalletTransaction;
 import ru.trafficmarkering.repository.SaverTransfer;
+import ru.trafficmarkering.repository.TopUpTxClaim;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.partner.ReferralRewardService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
@@ -38,13 +42,13 @@ import java.time.Instant;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
 
 @Service
 @RequiredArgsConstructor
+@Log4j2
 class TransferServiceImpl implements TransferService {
 
     static final Duration TOP_UP_TTL = Duration.ofHours(1);
@@ -72,6 +76,14 @@ class TransferServiceImpl implements TransferService {
     private final UsdtRateService usdtRateService;
     private final CommissionProperties commissionProperties;
     private final ReferralRewardService referralRewardService;
+
+    /**
+     * Не зачислять пополнение без хеша перевода. Пока фронт не даёт финансисту ввести хеш при подтверждении,
+     * выключено: заявки, где заказчик хеш не указал, иначе не подтвердить. Включённый флаг делает сверку
+     * полной — у каждого зачисленного пополнения есть хеш, и двух зачислений с одним хешем не бывает.
+     */
+    @Value("${wallet.top-up-confirm-requires-tx-id:false}")
+    private boolean confirmRequiresTxHash;
 
     @Override
     @Transactional
@@ -112,13 +124,24 @@ class TransferServiceImpl implements TransferService {
                     "Время на оплату заявки вышло — создайте новую заявку на пополнение");
         }
         List<String> proofKeys = requireProofKeys(request.getProofKeys());
-        String txId = normalizeTxId(request.getTxId());
-        if (!topUpsWithTxId(txId, transaction, TX_ID_CLAIMED).isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Этот номер транзакции уже указан в другой заявке на пополнение: один перевод зачисляется один раз. "
-                            + "Если это ошибка, напишите менеджеру финансов @getoffermanager");
+        String txHash = TronTxHash.parse(request.getTxId());
+        if (txHash != null) {
+            // Здесь отсекаем только свои повторы: адрес пополнения общий, и чужой хеш, приложенный первым,
+            // не должен мешать честному плательщику указать свой. Совпадения между заказчиками разбирает
+            // финансист — их ловит подтверждение
+            Long walletId = ledger.lockWallet(customer).getId();
+            List<TopUpTxClaim> own = getterTransfer.getTopUpsByTxHash(txHash, transaction.getId(), TX_ID_CLAIMED)
+                    .stream()
+                    .filter(claim -> Objects.equals(claim.walletId(), walletId))
+                    .toList();
+            if (!own.isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Этот перевод уже приложен к вашей заявке " + own.get(0).publicId()
+                                + ": один перевод зачисляется один раз. "
+                                + "Если это ошибка, напишите менеджеру финансов @getoffermanager");
+            }
         }
-        transfer.attach(txId, proofKeys);
+        transfer.attach(txHash, proofKeys);
         saverTransfer.save(transfer);
         transaction.setStatus(WalletTransactionStatus.SENT);
         return detail(transaction, transfer);
@@ -191,7 +214,7 @@ class TransferServiceImpl implements TransferService {
 
     @Override
     @Transactional
-    public OperationDetailDTO confirmTopUp(String publicId) {
+    public OperationDetailDTO confirmTopUp(String publicId, TopUpConfirmRequestDTO request) {
         User actor = currentUserService.require(Role.FINANCE_MANAGER);
         WalletTransaction transaction = requireExternal(publicId);
         if (transaction.getType() != WalletTransactionType.TOP_UP) {
@@ -202,21 +225,54 @@ class TransferServiceImpl implements TransferService {
                     "Заявка уже закрыта: " + transaction.getStatus().getDescription().toLowerCase());
         }
         Transfer transfer = requireTransfer(transaction);
-        // Кошелёк заказчика блокируем до сверки: подтверждения двух его заявок с одним хешем идут по очереди,
-        // и вторая уже видит первую зачисленной, даже если обе успели попасть в SENT одновременно
+        // Хеш, который финансист проверил сам, важнее того, что написал заказчик
+        String txHash = TronTxHash.parse(request != null ? request.getTxId() : null);
+        if (txHash == null) {
+            txHash = TronTxHash.find(transfer.getTxId()).orElse(null);
+        }
+        if (txHash == null && confirmRequiresTxHash) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Укажите хеш перевода, который пришёл на адрес платформы: без него не проверить, "
+                            + "что этот перевод не зачислен по другой заявке");
+        }
         ledger.lockWallet(transaction.getWallet().getUser());
-        List<String> credited = topUpsWithTxId(normalizeTxId(transfer.getTxId()), transaction,
-                EnumSet.of(WalletTransactionStatus.CONFIRMED));
-        if (!credited.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Перевод с этим номером транзакции уже зачислен по заявке " + credited.get(0)
-                            + " — эту заявку отклоните как повтор");
+        if (txHash != null) {
+            requireUnclaimedTxHash(txHash, transaction);
+            transfer.setTxId(txHash);
+        } else {
+            log.warn("Пополнение {} зачислено без хеша перевода: сверка повторов для него не работает",
+                    transaction.getPublicId());
         }
         ledger.settle(transaction, WalletTransactionStatus.CONFIRMED);
         transfer.confirm(actor);
         saverTransfer.save(transfer);
         referralRewardService.reward(transaction, transfer);
         return detail(transaction, transfer);
+    }
+
+    /**
+     * Один перевод — одно зачисление на всю платформу. Блокировка по хешу ставит подтверждения с ним
+     * в очередь, поэтому вторая заявка видит первую уже зачисленной. Совпадение с заявкой, которая ещё
+     * ждёт проверки, тоже стоп: адрес пополнения общий, и чужой хеш мог приложить кто угодно — финансист
+     * выясняет, чей это перевод, и отклоняет лишнюю заявку.
+     */
+    private void requireUnclaimedTxHash(String txHash, WalletTransaction transaction) {
+        getterTransfer.lockTxHash(TronTxHash.lockKey(txHash));
+        List<TopUpTxClaim> claims = getterTransfer.getTopUpsByTxHash(txHash, transaction.getId(), TX_ID_CLAIMED);
+        TopUpTxClaim credited = claims.stream()
+                .filter(claim -> claim.status() == WalletTransactionStatus.CONFIRMED)
+                .findFirst()
+                .orElse(null);
+        if (credited != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Перевод с этим хешем уже зачислен по заявке " + credited.publicId()
+                            + " — эту заявку отклоните как повтор");
+        }
+        if (!claims.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Этот хеш указан ещё в заявке " + claims.get(0).publicId() + ", которая ждёт проверки. "
+                            + "Выясните, чей это перевод, и отклоните лишнюю заявку — потом зачисляйте");
+        }
     }
 
     @Override
@@ -255,10 +311,7 @@ class TransferServiceImpl implements TransferService {
                             + transaction.getStatus().getDescription().toLowerCase());
         }
         Transfer transfer = requireTransfer(transaction);
-        User taken = transfer.getProcessedBy();
-        if (taken != null && !Objects.equals(taken.getId(), actor.getId())) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Заявку уже взял в работу " + taken.getName());
-        }
+        requireNotTakenByAnother(transfer, actor);
         // processedBy у заявки в PENDING и есть отметка «взята»: после неё креатор не может отменить заявку
         transfer.setProcessedBy(actor);
         saverTransfer.save(transfer);
@@ -279,6 +332,7 @@ class TransferServiceImpl implements TransferService {
                             + transaction.getStatus().getDescription().toLowerCase());
         }
         Transfer transfer = requireTransfer(transaction);
+        requireNotTakenByAnother(transfer, actor);
         transfer.send(actor, request.getTxId().trim(), requireProofKeys(request.getProofKeys()),
                 trimToNull(request.getComment()));
         saverTransfer.save(transfer);
@@ -298,6 +352,12 @@ class TransferServiceImpl implements TransferService {
                     "Операция уже закрыта: " + transaction.getStatus().getDescription().toLowerCase());
         }
         Transfer transfer = requireTransfer(transaction);
+        // Взятую выплату, пока она в PENDING, отклоняет только тот, кто её взял: другой вернул бы сумму
+        // в баланс, пока первый переводит USDT
+        if (transaction.getType() == WalletTransactionType.PAYOUT
+                && transaction.getStatus() == WalletTransactionStatus.PENDING) {
+            requireNotTakenByAnother(transfer, actor);
+        }
         if (transaction.getType().settlesOnConfirm()) {
             transaction.setStatus(WalletTransactionStatus.REJECTED);
         } else {
@@ -374,18 +434,12 @@ class TransferServiceImpl implements TransferService {
         return proofKeys;
     }
 
-    private List<String> topUpsWithTxId(String txId, WalletTransaction transaction,
-                                        Set<WalletTransactionStatus> statuses) {
-        if (txId == null) {
-            return List.of();
+    /** Пока выплату ведёт один финансист, второй её не отправляет и не отклоняет — иначе деньги уйдут дважды */
+    private void requireNotTakenByAnother(Transfer transfer, User actor) {
+        User taken = transfer.getProcessedBy();
+        if (taken != null && !Objects.equals(taken.getId(), actor.getId())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Заявку уже взял в работу " + taken.getName());
         }
-        return getterTransfer.getPublicIdsByTxId(WalletTransactionType.TOP_UP, txId, transaction.getId(), statuses);
-    }
-
-    /** Хеш TRON — шестнадцатеричный: регистр и пробелы по краям не делают из одного перевода два разных */
-    private String normalizeTxId(String value) {
-        String txId = trimToNull(value);
-        return txId != null ? txId.toLowerCase(Locale.ROOT) : null;
     }
 
     private OperationDetailDTO detail(WalletTransaction transaction, Transfer transfer) {

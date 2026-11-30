@@ -20,10 +20,17 @@ public interface GetterTransfer {
     List<Transfer> getWithoutUsdtRate(Collection<WalletTransactionStatus> statuses);
 
     /**
-     * Публичные номера операций этого типа и статусов, у которых тот же номер транзакции TRON —
-     * без учёта регистра и пробелов по краям; операция {@code excludeTransactionId} не в счёт.
-     * {@code txId} уже нормализован: обрезан и в нижнем регистре.
+     * Пополнения в одном из {@code statuses}, к которым приложен перевод с этим хешем TRON, кроме
+     * {@code excludeTransactionId}; самые ранние первыми. {@code txHash} — канонический: 64 hex-символа
+     * в нижнем регистре. Совпадением считается и старая запись, где хеш лежит внутри ссылки или с «0x».
      */
-    List<String> getPublicIdsByTxId(WalletTransactionType type, String txId, Long excludeTransactionId,
-                                    Collection<WalletTransactionStatus> statuses);
+    List<TopUpTxClaim> getTopUpsByTxHash(String txHash, Long excludeTransactionId,
+                                         Collection<WalletTransactionStatus> statuses);
+
+    /**
+     * Advisory-блокировка Postgres до конца текущей транзакции: подтверждения пополнений с одним хешем
+     * идут по очереди, и второе видит первое уже зачисленным — даже если хеш у обеих заявок появился
+     * только в момент подтверждения.
+     */
+    void lockTxHash(long key);
 }

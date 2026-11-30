@@ -5,6 +5,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.springframework.http.HttpStatus;
+import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.config.CommissionProperties;
 import ru.trafficmarkering.dto.rate.UsdtRateDTO;
@@ -12,6 +13,7 @@ import ru.trafficmarkering.dto.transfer.TransferRejectRequestDTO;
 import ru.trafficmarkering.dto.transfer.TransferSentRequestDTO;
 import ru.trafficmarkering.dto.wallet.OperationDetailDTO;
 import ru.trafficmarkering.dto.wallet.OperationRowDTO;
+import ru.trafficmarkering.dto.wallet.TopUpConfirmRequestDTO;
 import ru.trafficmarkering.dto.wallet.TopUpCreateRequestDTO;
 import ru.trafficmarkering.dto.wallet.TopUpPaidRequestDTO;
 import ru.trafficmarkering.dto.wallet.WalletOperationRequestDTO;
@@ -28,6 +30,7 @@ import ru.trafficmarkering.repository.GetterWalletTransaction;
 import ru.trafficmarkering.repository.SaverTransfer;
 import ru.trafficmarkering.repository.SaverWallet;
 import ru.trafficmarkering.repository.SaverWalletTransaction;
+import ru.trafficmarkering.repository.TopUpTxClaim;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.partner.ReferralRewardService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
@@ -41,6 +44,7 @@ import java.util.Arrays;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -57,6 +61,9 @@ class TransferServiceImplTest {
     private static final String TRON = "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE";
     private static final String PLATFORM_TRON = "TPlatformAddress00000000000000000000";
     private static final List<String> PROOFS = List.of("transfer-proofs/1.png");
+    private static final String HASH = "7c1e0f5b2a9d4e3f8b6a1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f";
+    private static final Set<WalletTransactionStatus> CLAIMED =
+            EnumSet.of(WalletTransactionStatus.SENT, WalletTransactionStatus.CONFIRMED);
 
     private final GetterWallet getterWallet = mock(GetterWallet.class);
     private final SaverWallet saverWallet = mock(SaverWallet.class);
@@ -188,7 +195,7 @@ class TransferServiceImplTest {
     void confirmTopUpStillCreditsExpiredRequest() {
         topUpTransfer(topUp(WalletTransactionStatus.EXPIRED));
 
-        OperationDetailDTO detail = service.confirmTopUp("TU000300");
+        OperationDetailDTO detail = service.confirmTopUp("TU000300", null);
 
         assertThat(detail.transaction().status()).isEqualTo("CONFIRMED");
         assertThat(customerWallet.balance()).isEqualTo(1_800_00L);
@@ -262,16 +269,16 @@ class TransferServiceImplTest {
     }
 
     @Test
-    void markTopUpPaidRefusesTxIdAlreadyAttachedToAnotherTopUp() {
+    void markTopUpPaidRefusesTransferAlreadyAttachedToOwnRequest() {
         WalletTransaction topUp = topUp(WalletTransactionStatus.PENDING);
         Transfer transfer = topUpTransfer(topUp);
-        when(getterTransfer.getPublicIdsByTxId(WalletTransactionType.TOP_UP, "abc123", 300L,
-                EnumSet.of(WalletTransactionStatus.SENT, WalletTransactionStatus.CONFIRMED)))
-                .thenReturn(List.of("TU000301"));
+        when(getterTransfer.getTopUpsByTxHash(HASH, 300L, CLAIMED))
+                .thenReturn(List.of(new TopUpTxClaim("TU000301", WalletTransactionStatus.CONFIRMED, 11L)));
 
         assertThatThrownBy(() -> service.markTopUpPaid("TU000300",
-                TopUpPaidRequestDTO.builder().txId("  ABC123 ").proofKeys(PROOFS).build()))
+                TopUpPaidRequestDTO.builder().txId("0x" + HASH.toUpperCase()).proofKeys(PROOFS).build()))
                 .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("TU000301")
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT);
         assertThat(topUp.getStatus()).isEqualTo(WalletTransactionStatus.PENDING);
@@ -280,18 +287,54 @@ class TransferServiceImplTest {
     }
 
     @Test
-    void markTopUpPaidStoresNormalizedTxIdAndIgnoresRejectedRequests() {
-        // Заявку с этим хешем раньше отклонили или отменили — она не в SENT/CONFIRMED, повторная подача проходит
+    void markTopUpPaidLetsHonestPayerAttachHashSomeoneElseClaimedFirst() {
+        // Адрес пополнения общий: чужой хеш, приложенный первым к чужой заявке, не повод отказать —
+        // конфликт увидит финансист при подтверждении
+        WalletTransaction topUp = topUp(WalletTransactionStatus.PENDING);
+        Transfer transfer = topUpTransfer(topUp);
+        when(getterTransfer.getTopUpsByTxHash(HASH, 300L, CLAIMED))
+                .thenReturn(List.of(new TopUpTxClaim("TU000777", WalletTransactionStatus.SENT, 77L)));
+
+        OperationDetailDTO detail = service.markTopUpPaid("TU000300",
+                TopUpPaidRequestDTO.builder().txId(HASH).proofKeys(PROOFS).build());
+
+        assertThat(detail.transaction().status()).isEqualTo("SENT");
+        assertThat(transfer.getTxId()).isEqualTo(HASH);
+    }
+
+    @Test
+    void markTopUpPaidStoresOnlyCanonicalHashFromLinkOrPrefixedInput() {
         WalletTransaction topUp = topUp(WalletTransactionStatus.PENDING);
         Transfer transfer = topUpTransfer(topUp);
 
-        OperationDetailDTO detail = service.markTopUpPaid("TU000300",
-                TopUpPaidRequestDTO.builder().txId(" ABC123 ").proofKeys(PROOFS).build());
+        OperationDetailDTO detail = service.markTopUpPaid("TU000300", TopUpPaidRequestDTO.builder()
+                .txId("  https://tronscan.org/#/transaction/" + HASH.toUpperCase() + "  ").proofKeys(PROOFS).build());
 
         assertThat(detail.transaction().status()).isEqualTo("SENT");
-        assertThat(transfer.getTxId()).isEqualTo("abc123");
-        verify(getterTransfer).getPublicIdsByTxId(WalletTransactionType.TOP_UP, "abc123", 300L,
-                EnumSet.of(WalletTransactionStatus.SENT, WalletTransactionStatus.CONFIRMED));
+        assertThat(transfer.getTxId()).isEqualTo(HASH);
+        verify(getterTransfer).getTopUpsByTxHash(HASH, 300L, CLAIMED);
+        // Перед сверкой кошелёк заказчика под блокировкой: две его параллельные отметки не проскочат обе
+        InOrder order = inOrder(getterWallet, getterTransfer);
+        order.verify(getterWallet).getByUserIdForUpdate(3L);
+        order.verify(getterTransfer).getTopUpsByTxHash(HASH, 300L, CLAIMED);
+    }
+
+    @Test
+    void markTopUpPaidRefusesTxIdWithoutHash() {
+        WalletTransaction topUp = topUp(WalletTransactionStatus.PENDING);
+        Transfer transfer = topUpTransfer(topUp);
+
+        for (String txId : List.of("abc123", "перевёл с биржи", HASH.substring(1), HASH + "0")) {
+            assertThatThrownBy(() -> service.markTopUpPaid("TU000300",
+                    TopUpPaidRequestDTO.builder().txId(txId).proofKeys(PROOFS).build()))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .hasMessageContaining("64 символа")
+                    .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                    .isEqualTo(HttpStatus.BAD_REQUEST);
+        }
+        assertThat(topUp.getStatus()).isEqualTo(WalletTransactionStatus.PENDING);
+        assertThat(transfer.getTxId()).isNull();
+        verify(getterTransfer, never()).getTopUpsByTxHash(any(), any(), any());
     }
 
     @Test
@@ -358,7 +401,7 @@ class TransferServiceImplTest {
         WalletTransaction topUp = topUp(WalletTransactionStatus.SENT);
         Transfer transfer = topUpTransfer(topUp);
 
-        OperationDetailDTO detail = service.confirmTopUp("TU000300");
+        OperationDetailDTO detail = service.confirmTopUp("TU000300", null);
 
         assertThat(customerWallet.balance()).isEqualTo(1_800_00L);
         assertThat(detail.transaction().status()).isEqualTo("CONFIRMED");
@@ -367,7 +410,7 @@ class TransferServiceImplTest {
         assertThat(transfer.getConfirmedAt()).isNotNull();
         verify(referralRewardService).reward(topUp, transfer);
 
-        assertThatThrownBy(() -> service.confirmTopUp("TU000300"))
+        assertThatThrownBy(() -> service.confirmTopUp("TU000300", null))
                 .isInstanceOf(ResponseStatusException.class)
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT);
@@ -375,16 +418,17 @@ class TransferServiceImplTest {
     }
 
     @Test
-    void confirmTopUpRefusesTxIdAlreadyCreditedByAnotherRequest() {
+    void confirmTopUpRefusesHashAlreadyCreditedByAnyRequest() {
         WalletTransaction topUp = topUp(WalletTransactionStatus.SENT);
         Transfer transfer = topUpTransfer(topUp);
-        transfer.setTxId("ABC123 ");
-        when(getterTransfer.getPublicIdsByTxId(WalletTransactionType.TOP_UP, "abc123", 300L,
-                EnumSet.of(WalletTransactionStatus.CONFIRMED))).thenReturn(List.of("TU000301"));
+        transfer.setTxId(HASH);
+        when(getterTransfer.getTopUpsByTxHash(HASH, 300L, CLAIMED)).thenReturn(List.of(
+                new TopUpTxClaim("TU000777", WalletTransactionStatus.SENT, 77L),
+                new TopUpTxClaim("TU000301", WalletTransactionStatus.CONFIRMED, 78L)));
 
-        assertThatThrownBy(() -> service.confirmTopUp("TU000300"))
+        assertThatThrownBy(() -> service.confirmTopUp("TU000300", null))
                 .isInstanceOf(ResponseStatusException.class)
-                .hasMessageContaining("TU000301")
+                .hasMessageContaining("уже зачислен по заявке TU000301")
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT);
         assertThat(topUp.getStatus()).isEqualTo(WalletTransactionStatus.SENT);
@@ -394,17 +438,116 @@ class TransferServiceImplTest {
     }
 
     @Test
-    void confirmTopUpLocksCustomerWalletBeforeLookingForDuplicates() {
-        // Иначе два параллельных подтверждения заявок одного заказчика с общим хешем не увидели бы друг друга
+    void confirmTopUpStopsWhenAnotherCustomerClaimedTheSameHash() {
+        // Чужой хеш, приложенный к чужой заявке, финансист разбирает до зачисления, а не после
         WalletTransaction topUp = topUp(WalletTransactionStatus.SENT);
-        topUpTransfer(topUp).setTxId("abc123");
+        Transfer transfer = topUpTransfer(topUp);
+        transfer.setTxId(HASH);
+        when(getterTransfer.getTopUpsByTxHash(HASH, 300L, CLAIMED))
+                .thenReturn(List.of(new TopUpTxClaim("TU000777", WalletTransactionStatus.SENT, 77L)));
 
-        service.confirmTopUp("TU000300");
+        assertThatThrownBy(() -> service.confirmTopUp("TU000300", null))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("TU000777")
+                .hasMessageContaining("ждёт проверки")
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        assertThat(customerWallet.balance()).isEqualTo(1_000_00L);
+    }
+
+    @Test
+    void confirmTopUpChecksHashFinanceEnteredWhenCustomerGaveNone() {
+        // Заказчик хеш не указал (второй ключ к тому же скриншоту) — финансист вводит тот, что нашёл на tronscan,
+        // и сверка идёт по нему
+        WalletTransaction topUp = topUp(WalletTransactionStatus.SENT);
+        Transfer transfer = topUpTransfer(topUp);
+        when(getterTransfer.getTopUpsByTxHash(HASH, 300L, CLAIMED))
+                .thenReturn(List.of(new TopUpTxClaim("TU000301", WalletTransactionStatus.CONFIRMED, 11L)));
+
+        assertThatThrownBy(() -> service.confirmTopUp("TU000300", TopUpConfirmRequestDTO.builder()
+                .txId("https://tronscan.org/#/transaction/" + HASH).build()))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        assertThat(customerWallet.balance()).isEqualTo(1_000_00L);
+        assertThat(transfer.getTxId()).isNull();
+    }
+
+    @Test
+    void confirmTopUpStoresVerifiedHashOverWhatCustomerTyped() {
+        WalletTransaction topUp = topUp(WalletTransactionStatus.SENT);
+        Transfer transfer = topUpTransfer(topUp);
+        transfer.setTxId("https://tronscan.org/#/transaction/" + HASH.toUpperCase());
+        String verified = HASH.replace('7', '8');
+
+        OperationDetailDTO detail = service.confirmTopUp("TU000300",
+                TopUpConfirmRequestDTO.builder().txId(" " + verified + " ").build());
+
+        assertThat(detail.transaction().status()).isEqualTo("CONFIRMED");
+        assertThat(detail.transfer().txId()).isEqualTo(verified);
+        verify(getterTransfer).getTopUpsByTxHash(verified, 300L, CLAIMED);
+        verify(getterTransfer, never()).getTopUpsByTxHash(eq(HASH), any(), any());
+    }
+
+    @Test
+    void confirmTopUpFindsHashInsideLegacyFreeText() {
+        // Старые заявки хранили ввод как есть: хеш внутри ссылки тоже участвует в сверке и сохраняется чистым
+        WalletTransaction topUp = topUp(WalletTransactionStatus.SENT);
+        Transfer transfer = topUpTransfer(topUp);
+        transfer.setTxId("0x" + HASH.toUpperCase());
+
+        service.confirmTopUp("TU000300", null);
+
+        verify(getterTransfer).getTopUpsByTxHash(HASH, 300L, CLAIMED);
+        assertThat(transfer.getTxId()).isEqualTo(HASH);
+        assertThat(customerWallet.balance()).isEqualTo(1_800_00L);
+    }
+
+    @Test
+    void confirmTopUpRefusesFinanceTxIdWithoutHash() {
+        topUpTransfer(topUp(WalletTransactionStatus.SENT));
+
+        assertThatThrownBy(() -> service.confirmTopUp("TU000300",
+                TopUpConfirmRequestDTO.builder().txId("пришло, проверила").build()))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(customerWallet.balance()).isEqualTo(1_000_00L);
+    }
+
+    @Test
+    void confirmTopUpWithoutAnyHashIsRefusedOnlyWhenRequired() {
+        WalletTransaction topUp = topUp(WalletTransactionStatus.SENT);
+        topUpTransfer(topUp);
+        ReflectionTestUtils.setField(service, "confirmRequiresTxHash", true);
+
+        assertThatThrownBy(() -> service.confirmTopUp("TU000300", null))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("хеш")
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(customerWallet.balance()).isEqualTo(1_000_00L);
+
+        // Пока фронт не умеет передавать хеш при подтверждении, флаг выключен и заявка без хеша зачисляется
+        ReflectionTestUtils.setField(service, "confirmRequiresTxHash", false);
+        assertThat(service.confirmTopUp("TU000300", null).transaction().status()).isEqualTo("CONFIRMED");
+        verify(getterTransfer, never()).lockTxHash(org.mockito.ArgumentMatchers.anyLong());
+        verify(getterTransfer, never()).getTopUpsByTxHash(any(), any(), any());
+    }
+
+    @Test
+    void confirmTopUpQueuesConfirmationsByHashBeforeLookingForDuplicates() {
+        // Блокировка по хешу ставит в очередь подтверждения заявок разных заказчиков с одним переводом,
+        // и вторая видит первую уже зачисленной
+        WalletTransaction topUp = topUp(WalletTransactionStatus.SENT);
+        topUpTransfer(topUp).setTxId(HASH);
+
+        service.confirmTopUp("TU000300", null);
 
         InOrder order = inOrder(getterWallet, getterTransfer);
         order.verify(getterWallet).getByUserIdForUpdate(3L);
-        order.verify(getterTransfer).getPublicIdsByTxId(WalletTransactionType.TOP_UP, "abc123", 300L,
-                EnumSet.of(WalletTransactionStatus.CONFIRMED));
+        order.verify(getterTransfer).lockTxHash(TronTxHash.lockKey(HASH));
+        order.verify(getterTransfer).getTopUpsByTxHash(HASH, 300L, CLAIMED);
         assertThat(customerWallet.balance()).isEqualTo(1_800_00L);
     }
 
@@ -414,7 +557,7 @@ class TransferServiceImplTest {
         Transfer transfer = topUpTransfer(topUp);
         transfer.setCommissionKopecks(80_00L);
 
-        OperationDetailDTO detail = service.confirmTopUp("TU000300");
+        OperationDetailDTO detail = service.confirmTopUp("TU000300", null);
 
         assertThat(customerWallet.balance()).isEqualTo(1_800_00L);
         assertThat(detail.transfer().commissionKopecks()).isEqualTo(80_00L);
@@ -432,7 +575,7 @@ class TransferServiceImplTest {
 
     @Test
     void confirmTopUpRefusesPayouts() {
-        assertThatThrownBy(() -> service.confirmTopUp("PO000100"))
+        assertThatThrownBy(() -> service.confirmTopUp("PO000100", null))
                 .isInstanceOf(ResponseStatusException.class)
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
@@ -559,6 +702,38 @@ class TransferServiceImplTest {
     }
 
     @Test
+    void markPayoutSentAndRejectRefusedWhileAnotherFinanceManagerHoldsIt() {
+        User colleague = User.builder().id(5L).username("cash@traffic.ru").name("Петя").role(Role.FINANCE_MANAGER).build();
+        payout.setProcessedBy(colleague);
+
+        assertThatThrownBy(() -> service.markPayoutSent("PO000100",
+                TransferSentRequestDTO.builder().txId("abc").proofKeys(PROOFS).build()))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Петя")
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        assertThatThrownBy(() -> service.reject("PO000100", TransferRejectRequestDTO.builder().reason("x").build()))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Петя")
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        assertThat(pending.getStatus()).isEqualTo(WalletTransactionStatus.PENDING);
+        assertThat(payout.getProcessedBy()).isSameAs(colleague);
+        assertThat(creatorWallet.balance()).isEqualTo(2_000_00L);
+    }
+
+    @Test
+    void financeManagerWhoTookPayoutCanSendOrRejectIt() {
+        service.takePayout("PO000100");
+
+        OperationDetailDTO rejected = service.reject("PO000100",
+                TransferRejectRequestDTO.builder().reason("Адрес не TRC-20").build());
+
+        assertThat(rejected.transaction().status()).isEqualTo("REJECTED");
+        assertThat(creatorWallet.balance()).isEqualTo(7_000_00L);
+    }
+
+    @Test
     void markPayoutSentNeedsProofs() {
         assertThatThrownBy(() -> service.markPayoutSent("PO000100",
                 TransferSentRequestDTO.builder().txId("abc").proofKeys(List.of("  ")).build()))
@@ -637,5 +812,10 @@ class TransferServiceImplTest {
         assertThat(rows.get(0).status()).isEqualTo("PENDING");
         assertThat(rows.get(0).destination().label()).isEqualTo("TRON · " + TRON);
         assertThat(rows.get(1).destination().label()).isEqualTo("Кошелёк TRON");
+        assertThat(rows.get(0).processedByName()).isNull();
+
+        service.takePayout("PO000100");
+        // Кто взял заявку, видно прямо в списке — открывать каждую карточку не нужно
+        assertThat(service.payouts().get(0).processedByName()).isEqualTo("Маша");
     }
 }

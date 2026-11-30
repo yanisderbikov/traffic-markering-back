@@ -118,6 +118,7 @@ class EarningsServiceImplTest {
         when(usdtRateService.current()).thenReturn(new UsdtRateDTO(
                 new BigDecimal("86.76"), new BigDecimal("86.73"), Instant.now().toString(), "Rapira"));
         ReflectionTestUtils.setField(creditor, "holdDays", 0);
+        ReflectionTestUtils.setField(service, "minPayoutKopecks", 500_00L);
     }
 
     private WalletTransaction payout(long amount, WalletTransactionStatus status) {
@@ -147,12 +148,33 @@ class EarningsServiceImplTest {
     }
 
     @Test
-    void requestPayoutHasNoPlatformWideMinimum() {
-        OperationDetailDTO detail = service.requestPayout(
-                PayoutCreateRequestDTO.builder().amountKopecks(1_00L).tronAddress(TRON).build());
+    void requestPayoutBelowPlatformMinimumIsBadRequest() {
+        // Заявки по рублю финансист переводил бы руками, а комиссия сети больше самой суммы
+        assertThatThrownBy(() -> service.requestPayout(
+                PayoutCreateRequestDTO.builder().amountKopecks(499_99L).tronAddress(TRON).build()))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("500\u00A0₽")
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        assertThat(wallet.balance()).isEqualTo(7_000_00L);
+        verify(saverWalletTransaction, never()).save(any());
 
-        assertThat(detail.transaction().amountKopecks()).isEqualTo(-1_00L);
-        assertThat(wallet.balance()).isEqualTo(6_999_00L);
+        OperationDetailDTO detail = service.requestPayout(
+                PayoutCreateRequestDTO.builder().amountKopecks(500_00L).tronAddress(TRON).build());
+        assertThat(detail.transaction().amountKopecks()).isEqualTo(-500_00L);
+        assertThat(wallet.balance()).isEqualTo(6_500_00L);
+    }
+
+    @Test
+    void platformMinimumNeverDropsBelowOneRuble() {
+        ReflectionTestUtils.setField(service, "minPayoutKopecks", 0L);
+
+        assertThat(service.myWallet().minPayoutKopecks()).isEqualTo(1_00L);
+        assertThatThrownBy(() -> service.requestPayout(
+                PayoutCreateRequestDTO.builder().amountKopecks(99L).tronAddress(TRON).build()))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
     }
 
     @Test
@@ -277,10 +299,18 @@ class EarningsServiceImplTest {
     }
 
     @Test
-    void myWalletOffersPayoutOnlyWithBalance() {
+    void myWalletOffersPayoutOnlyWhenBalanceReachesMinimum() {
         wallet.setBalanceKopecks(0L);
-
         assertThat(service.myWallet().payoutAvailable()).isFalse();
+
+        // Остаток после частичного вывода: деньги есть, но на заявку не хватает — кнопку не показываем
+        wallet.setBalanceKopecks(499_99L);
+        CreatorWalletDTO dto = service.myWallet();
+        assertThat(dto.payoutAvailable()).isFalse();
+        assertThat(dto.minPayoutKopecks()).isEqualTo(500_00L);
+
+        wallet.setBalanceKopecks(500_00L);
+        assertThat(service.myWallet().payoutAvailable()).isTrue();
     }
 
     @Test
@@ -361,7 +391,13 @@ class EarningsServiceImplTest {
                 .thenThrow(new RuntimeException("deadlock detected"))
                 .thenReturn(Optional.of(otherWallet));
 
-        assertThat(service.creditAccrued()).isEqualTo(1);
+        // Ручной запуск не должен отвечать «всё хорошо»: 500 со счётчиками, но зачисленное остальным остаётся
+        assertThatThrownBy(service::creditAccrued)
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("зачислено откликов 1")
+                .hasMessageContaining("сбой у 1 из 2 креаторов")
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.INTERNAL_SERVER_ERROR);
         assertThat(wallet.balance()).isEqualTo(7_000_00L + 1_000_00L);
         assertThat(fine.getCreditedKopecks()).isEqualTo(1_000_00L);
         assertThat(broken.getCreditedKopecks()).isZero();

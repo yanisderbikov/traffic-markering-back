@@ -8,6 +8,7 @@ import ru.trafficmarkering.model.wallet.WalletTransactionStatus;
 import ru.trafficmarkering.model.wallet.WalletTransactionType;
 import ru.trafficmarkering.repository.GetterTransfer;
 import ru.trafficmarkering.repository.SaverTransfer;
+import ru.trafficmarkering.repository.TopUpTxClaim;
 
 import java.time.Instant;
 import java.util.Collection;
@@ -68,14 +69,25 @@ class TransferManager implements GetterTransfer, SaverTransfer {
     }
 
     @Override
-    public List<String> getPublicIdsByTxId(WalletTransactionType type, String txId, Long excludeTransactionId,
-                                           Collection<WalletTransactionStatus> statuses) {
-        if (txId == null || txId.isBlank() || statuses == null || statuses.isEmpty()) {
+    public List<TopUpTxClaim> getTopUpsByTxHash(String txHash, Long excludeTransactionId,
+                                                Collection<WalletTransactionStatus> statuses) {
+        if (txHash == null || txHash.isBlank() || statuses == null || statuses.isEmpty()) {
             return List.of();
         }
         try {
-            return transferRepo.findPublicIdsByTxId(type, txId, excludeTransactionId != null ? excludeTransactionId : -1L,
-                    statuses);
+            // Хеш — только 0-9a-f, спецсимволов like в нём нет
+            return transferRepo.findClaimsByTxIdLike(WalletTransactionType.TOP_UP, "%" + txHash + "%",
+                    excludeTransactionId != null ? excludeTransactionId : -1L, statuses);
+        } catch (Exception e) {
+            log.error(e);
+            throw new RuntimeException("Database exception", e);
+        }
+    }
+
+    @Override
+    public void lockTxHash(long key) {
+        try {
+            transferRepo.lockAdvisory(key);
         } catch (Exception e) {
             log.error(e);
             throw new RuntimeException("Database exception", e);

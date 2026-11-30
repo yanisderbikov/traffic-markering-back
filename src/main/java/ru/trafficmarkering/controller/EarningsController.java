@@ -35,7 +35,8 @@ public class EarningsController {
     private final EarningsService earningsService;
 
     @Operation(summary = "Мой заработок",
-            description = "Доступно к выводу, зарезервировано в заявках, выведено, зачислено всего и сколько ещё ждёт зачисления",
+            description = "Доступно к выводу, зарезервировано в заявках, выведено, зачислено всего и сколько ещё ждёт "
+                    + "зачисления; minPayoutKopecks — минимум одной заявки, payoutAvailable — хватает ли на неё",
             security = @SecurityRequirement(name = "Bearer"))
     @GetMapping
     public ResponseEntity<CreatorWalletDTO> myEarnings() {
@@ -60,7 +61,8 @@ public class EarningsController {
 
     @Operation(summary = "Заявка на вывод",
             description = "Сумма резервируется сразу, заявка уходит финансисту в статусе PENDING; "
-                    + "400 — адрес не TRC-20, 409 — не хватает доступных денег",
+                    + "400 — адрес не TRC-20 или сумма меньше minPayoutKopecks из /api/earnings, "
+                    + "409 — не хватает доступных денег",
             security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/payouts")
     public ResponseEntity<OperationDetailDTO> requestPayout(@Valid @RequestBody PayoutCreateRequestDTO request) {

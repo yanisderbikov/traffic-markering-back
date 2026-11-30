@@ -1,7 +1,6 @@
 package ru.trafficmarkering.repository;
 
 import ru.trafficmarkering.model.wallet.WalletTransaction;
-import ru.trafficmarkering.model.wallet.WalletTransactionStatus;
 import ru.trafficmarkering.model.wallet.WalletTransactionType;
 
 import java.util.List;
@@ -19,7 +18,8 @@ public interface GetterWalletTransaction {
 
     List<WalletTransaction> getByType(WalletTransactionType type);
 
-    List<WalletTransaction> getByStatus(WalletTransactionStatus status);
+    /** Страница журнала по фильтрам одним запросом, новые сверху; строк не больше {@code filter.limit()} */
+    List<WalletTransaction> search(WalletTransactionFilter filter);
 
     List<WalletTransaction> getAllWithDetails();
 }

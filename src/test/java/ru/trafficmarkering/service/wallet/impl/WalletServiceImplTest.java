@@ -26,10 +26,12 @@ import ru.trafficmarkering.repository.SaverTransfer;
 import ru.trafficmarkering.repository.SaverWallet;
 import ru.trafficmarkering.repository.SaverWalletTransaction;
 import ru.trafficmarkering.repository.UserRepository;
+import ru.trafficmarkering.repository.WalletTransactionFilter;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.partner.ReferralRewardService;
 import ru.trafficmarkering.service.storage.FileStorage;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -270,7 +272,7 @@ class WalletServiceImplTest {
     }
 
     @Test
-    void operationsShowWhereMoneyWentAndFilterByUserAndType() {
+    void operationsShowWhereMoneyWentAndPassAllFiltersToOneQuery() {
         when(currentUserService.require(Role.FINANCE_MANAGER)).thenReturn(finance);
         Campaign campaign = campaign(300_00L);
         WalletTransaction topUp = WalletTransaction.builder().id(1L).publicId("TU000001").wallet(wallet)
@@ -284,11 +286,9 @@ class WalletServiceImplTest {
                 .wallet(Wallet.builder().id(11L).user(creator).balanceKopecks(50_00L).build())
                 .type(WalletTransactionType.EARNING).amountKopecks(50_00L).balanceAfterKopecks(50_00L)
                 .status(WalletTransactionStatus.DONE).campaign(campaign).build();
-        when(getterWalletTransaction.getAllWithDetails()).thenReturn(List.of(earning, allocation, topUp));
-        when(getterWalletTransaction.getByWalletId(10L)).thenReturn(List.of(allocation, topUp));
-        when(getterWalletTransaction.getByType(WalletTransactionType.EARNING)).thenReturn(List.of(earning));
+        when(getterWalletTransaction.search(any())).thenReturn(List.of(earning, allocation, topUp));
 
-        List<OperationRowDTO> all = service.operations(null, null, null);
+        List<OperationRowDTO> all = service.operations(null, null, null, null, null);
         assertThat(all).extracting(OperationRowDTO::publicId).containsExactly("EA000003", "AL000002", "TU000001");
         assertThat(all.get(2).source().kind()).isEqualTo("EXTERNAL");
         assertThat(all.get(2).destination().label()).isEqualTo("Кошелёк заказчика · Заказчик");
@@ -298,29 +298,50 @@ class WalletServiceImplTest {
         assertThat(all.get(0).destination().label()).isEqualTo("Кошелёк креатора · Аня");
         assertThat(all.get(0).ownerName()).isEqualTo("Аня");
 
-        assertThat(service.operations(1L, null, null)).extracting(OperationRowDTO::publicId)
-                .containsExactly("AL000002", "TU000001");
-        assertThat(service.operations(null, WalletTransactionType.EARNING, null))
-                .extracting(OperationRowDTO::publicId).containsExactly("EA000003");
-        assertThat(service.operations(1L, WalletTransactionType.TOP_UP, null))
-                .extracting(OperationRowDTO::publicId).containsExactly("TU000001");
-        // Весь журнал поднимается только без фильтров — фильтр уходит в запрос к базе
-        verify(getterWalletTransaction, times(1)).getAllWithDetails();
+        service.operations(1L, WalletTransactionType.TOP_UP, WalletTransactionStatus.SENT, null, 50);
+
+        // Без фильтров журнал всё равно не поднимается целиком: страница по умолчанию
+        ArgumentCaptor<WalletTransactionFilter> filters = ArgumentCaptor.forClass(WalletTransactionFilter.class);
+        verify(getterWalletTransaction, times(2)).search(filters.capture());
+        assertThat(filters.getAllValues().get(0)).isEqualTo(new WalletTransactionFilter(null, null, null, null, null,
+                WalletServiceImpl.OPERATIONS_DEFAULT_LIMIT));
+        assertThat(filters.getAllValues().get(1)).isEqualTo(new WalletTransactionFilter(1L,
+                WalletTransactionType.TOP_UP, WalletTransactionStatus.SENT, null, null, 50));
+        verify(getterWalletTransaction, never()).getAllWithDetails();
     }
 
     @Test
-    void operationsFilterByStatusInDatabaseAndShowNothingForUserWithoutWallet() {
+    void operationsNextPageStartsAfterGivenRow() {
         when(currentUserService.require(Role.FINANCE_MANAGER)).thenReturn(finance);
-        WalletTransaction pending = WalletTransaction.builder().id(7L).publicId("PO000007").wallet(wallet)
-                .type(WalletTransactionType.PAYOUT).amountKopecks(-100_00L).balanceAfterKopecks(900_00L)
-                .status(WalletTransactionStatus.PENDING).build();
-        when(getterWalletTransaction.getByStatus(WalletTransactionStatus.PENDING)).thenReturn(List.of(pending));
-        when(getterWallet.getByUserId(99L)).thenReturn(Optional.empty());
+        Instant at = Instant.parse("2026-11-30T10:15:00Z");
+        WalletTransaction last = WalletTransaction.builder().id(42L).publicId("EA000042").wallet(wallet)
+                .type(WalletTransactionType.EARNING).amountKopecks(10_00L).balanceAfterKopecks(10_00L)
+                .status(WalletTransactionStatus.DONE).createdAt(at).build();
+        when(getterWalletTransaction.getByPublicIdWithDetails("EA000042")).thenReturn(Optional.of(last));
+        when(getterWalletTransaction.search(any())).thenReturn(List.of());
 
-        assertThat(service.operations(null, null, WalletTransactionStatus.PENDING))
-                .extracting(OperationRowDTO::publicId).containsExactly("PO000007");
-        assertThat(service.operations(99L, null, null)).isEmpty();
-        verify(getterWalletTransaction, never()).getAllWithDetails();
+        assertThat(service.operations(null, WalletTransactionType.EARNING, null, "EA000042", 200)).isEmpty();
+
+        verify(getterWalletTransaction).search(new WalletTransactionFilter(null, WalletTransactionType.EARNING, null,
+                at, 42L, 200));
+    }
+
+    @Test
+    void operationsRefuseUnknownCursorAndOutOfRangeLimit() {
+        when(currentUserService.require(Role.FINANCE_MANAGER)).thenReturn(finance);
+        when(getterWalletTransaction.getByPublicIdWithDetails("NOPE")).thenReturn(Optional.empty());
+
+        for (Integer limit : new Integer[]{0, -1, WalletServiceImpl.OPERATIONS_MAX_LIMIT + 1}) {
+            assertThatThrownBy(() -> service.operations(null, null, null, null, limit))
+                    .isInstanceOf(ResponseStatusException.class)
+                    .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                    .isEqualTo(HttpStatus.BAD_REQUEST);
+        }
+        assertThatThrownBy(() -> service.operations(null, null, null, "NOPE", null))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+        verify(getterWalletTransaction, never()).search(any());
     }
 
     private void foreignTopUp() {

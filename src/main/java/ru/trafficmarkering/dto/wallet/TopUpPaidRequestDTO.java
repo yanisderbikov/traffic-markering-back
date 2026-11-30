@@ -19,7 +19,8 @@ import java.util.List;
 public class TopUpPaidRequestDTO {
 
     @Size(max = 255, message = "Номер транзакции не длиннее 255 символов")
-    @Schema(description = "Номер (хеш) транзакции в сети TRON; необязателен, но ускоряет проверку", example = "7c1e0f…9a2b")
+    @Schema(description = "Хеш транзакции TRON (64 символа 0–9, a–f) или ссылка на неё в tronscan; необязателен, "
+            + "но ускоряет проверку. 400 — текст есть, а хеша в нём нет", example = "7c1e0f…9a2b")
     private String txId;
 
     @NotEmpty(message = "Приложите хотя бы один скриншот или файл перевода")
