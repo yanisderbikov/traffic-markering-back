@@ -3,6 +3,7 @@ package ru.trafficmarkering.dto.transfer;
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -27,7 +28,7 @@ public class TransferSentRequestDTO {
     @NotEmpty(message = "Приложите хотя бы один скриншот")
     @Size(max = 10, message = "Не больше 10 скриншотов")
     @Schema(description = "Ключи скриншотов из /api/files/transfer-proof/presign", requiredMode = Schema.RequiredMode.REQUIRED)
-    private List<@Size(max = 512) String> proofKeys;
+    private List<@NotNull(message = "Ключ файла не может быть пустым") @Size(max = 512) String> proofKeys;
 
     @Size(max = 2000, message = "Комментарий не длиннее 2000 символов")
     @Schema(description = "Ссылка на транзакцию в обозревателе, пояснение", example = "https://tronscan.org/#/transaction/…")

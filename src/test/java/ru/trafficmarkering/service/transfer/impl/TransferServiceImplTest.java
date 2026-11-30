@@ -3,6 +3,7 @@ package ru.trafficmarkering.service.transfer.impl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.config.CommissionProperties;
@@ -36,6 +37,8 @@ import ru.trafficmarkering.service.wallet.impl.WalletLedgerTestSupport;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.Arrays;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Optional;
 
@@ -43,6 +46,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -258,6 +262,60 @@ class TransferServiceImplTest {
     }
 
     @Test
+    void markTopUpPaidRefusesTxIdAlreadyAttachedToAnotherTopUp() {
+        WalletTransaction topUp = topUp(WalletTransactionStatus.PENDING);
+        Transfer transfer = topUpTransfer(topUp);
+        when(getterTransfer.getPublicIdsByTxId(WalletTransactionType.TOP_UP, "abc123", 300L,
+                EnumSet.of(WalletTransactionStatus.SENT, WalletTransactionStatus.CONFIRMED)))
+                .thenReturn(List.of("TU000301"));
+
+        assertThatThrownBy(() -> service.markTopUpPaid("TU000300",
+                TopUpPaidRequestDTO.builder().txId("  ABC123 ").proofKeys(PROOFS).build()))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        assertThat(topUp.getStatus()).isEqualTo(WalletTransactionStatus.PENDING);
+        assertThat(transfer.getSentAt()).isNull();
+        assertThat(transfer.getTxId()).isNull();
+    }
+
+    @Test
+    void markTopUpPaidStoresNormalizedTxIdAndIgnoresRejectedRequests() {
+        // Заявку с этим хешем раньше отклонили или отменили — она не в SENT/CONFIRMED, повторная подача проходит
+        WalletTransaction topUp = topUp(WalletTransactionStatus.PENDING);
+        Transfer transfer = topUpTransfer(topUp);
+
+        OperationDetailDTO detail = service.markTopUpPaid("TU000300",
+                TopUpPaidRequestDTO.builder().txId(" ABC123 ").proofKeys(PROOFS).build());
+
+        assertThat(detail.transaction().status()).isEqualTo("SENT");
+        assertThat(transfer.getTxId()).isEqualTo("abc123");
+        verify(getterTransfer).getPublicIdsByTxId(WalletTransactionType.TOP_UP, "abc123", 300L,
+                EnumSet.of(WalletTransactionStatus.SENT, WalletTransactionStatus.CONFIRMED));
+    }
+
+    @Test
+    void markTopUpPaidSkipsNullProofKeysInsteadOfFailing() {
+        Transfer transfer = topUpTransfer(topUp(WalletTransactionStatus.PENDING));
+
+        service.markTopUpPaid("TU000300", TopUpPaidRequestDTO.builder()
+                .proofKeys(Arrays.asList(null, "transfer-proofs/1.png")).build());
+
+        assertThat(transfer.getProofKeys()).containsExactly("transfer-proofs/1.png");
+    }
+
+    @Test
+    void markTopUpPaidWithOnlyNullProofKeysIsBadRequest() {
+        topUpTransfer(topUp(WalletTransactionStatus.PENDING));
+
+        assertThatThrownBy(() -> service.markTopUpPaid("TU000300",
+                TopUpPaidRequestDTO.builder().proofKeys(Arrays.asList((String) null)).build()))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
     void markTopUpPaidRejectsForeignProofKeys() {
         topUpTransfer(topUp(WalletTransactionStatus.PENDING));
 
@@ -313,6 +371,40 @@ class TransferServiceImplTest {
                 .isInstanceOf(ResponseStatusException.class)
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT);
+        assertThat(customerWallet.balance()).isEqualTo(1_800_00L);
+    }
+
+    @Test
+    void confirmTopUpRefusesTxIdAlreadyCreditedByAnotherRequest() {
+        WalletTransaction topUp = topUp(WalletTransactionStatus.SENT);
+        Transfer transfer = topUpTransfer(topUp);
+        transfer.setTxId("ABC123 ");
+        when(getterTransfer.getPublicIdsByTxId(WalletTransactionType.TOP_UP, "abc123", 300L,
+                EnumSet.of(WalletTransactionStatus.CONFIRMED))).thenReturn(List.of("TU000301"));
+
+        assertThatThrownBy(() -> service.confirmTopUp("TU000300"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("TU000301")
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        assertThat(topUp.getStatus()).isEqualTo(WalletTransactionStatus.SENT);
+        assertThat(customerWallet.balance()).isEqualTo(1_000_00L);
+        assertThat(transfer.getConfirmedAt()).isNull();
+        verify(referralRewardService, never()).reward(any(), any());
+    }
+
+    @Test
+    void confirmTopUpLocksCustomerWalletBeforeLookingForDuplicates() {
+        // Иначе два параллельных подтверждения заявок одного заказчика с общим хешем не увидели бы друг друга
+        WalletTransaction topUp = topUp(WalletTransactionStatus.SENT);
+        topUpTransfer(topUp).setTxId("abc123");
+
+        service.confirmTopUp("TU000300");
+
+        InOrder order = inOrder(getterWallet, getterTransfer);
+        order.verify(getterWallet).getByUserIdForUpdate(3L);
+        order.verify(getterTransfer).getPublicIdsByTxId(WalletTransactionType.TOP_UP, "abc123", 300L,
+                EnumSet.of(WalletTransactionStatus.CONFIRMED));
         assertThat(customerWallet.balance()).isEqualTo(1_800_00L);
     }
 
@@ -418,6 +510,52 @@ class TransferServiceImplTest {
         assertThat(detail.transfer().processedByName()).isEqualTo("Маша");
         assertThat(payout.getSentAt()).isNotNull();
         assertThat(creatorWallet.balance()).isEqualTo(2_000_00L);
+    }
+
+    @Test
+    void takePayoutMakesFinanceTheExecutorAndRepeatsHarmlessly() {
+        OperationDetailDTO detail = service.takePayout("PO000100");
+
+        assertThat(detail.transaction().status()).isEqualTo("PENDING");
+        assertThat(detail.transfer().processedByName()).isEqualTo("Маша");
+        assertThat(payout.getProcessedBy()).isSameAs(finance);
+        assertThat(creatorWallet.balance()).isEqualTo(2_000_00L);
+
+        assertThat(service.takePayout("PO000100").transfer().processedByName()).isEqualTo("Маша");
+    }
+
+    @Test
+    void takePayoutRefusesWhenAnotherFinanceManagerTookIt() {
+        User colleague = User.builder().id(5L).username("cash@traffic.ru").name("Петя").role(Role.FINANCE_MANAGER).build();
+        payout.setProcessedBy(colleague);
+
+        assertThatThrownBy(() -> service.takePayout("PO000100"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Петя")
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        assertThat(payout.getProcessedBy()).isSameAs(colleague);
+    }
+
+    @Test
+    void takePayoutOnlyFromPending() {
+        pending.setStatus(WalletTransactionStatus.SENT);
+
+        assertThatThrownBy(() -> service.takePayout("PO000100"))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        assertThat(payout.getProcessedBy()).isNull();
+    }
+
+    @Test
+    void takePayoutRefusesTopUps() {
+        topUpTransfer(topUp(WalletTransactionStatus.PENDING));
+
+        assertThatThrownBy(() -> service.takePayout("TU000300"))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.BAD_REQUEST);
     }
 
     @Test

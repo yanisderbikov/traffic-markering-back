@@ -1,14 +1,16 @@
 package ru.trafficmarkering.dto.earnings;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
+import ru.trafficmarkering.dto.wallet.AmountLimits;
 
 @Data
 @Builder
@@ -18,7 +20,8 @@ import lombok.NoArgsConstructor;
 public class PayoutCreateRequestDTO {
 
     @NotNull(message = "Сумма обязательна")
-    @Positive(message = "Сумма должна быть больше нуля")
+    @Min(value = AmountLimits.MIN_KOPECKS, message = "Сумма должна быть не меньше 1 ₽")
+    @Max(value = AmountLimits.MAX_KOPECKS, message = "Сумма должна быть не больше 1 000 000 000 ₽")
     @Schema(description = "Сколько вывести, в копейках; не больше доступного",
             requiredMode = Schema.RequiredMode.REQUIRED, example = "300000")
     private Long amountKopecks;

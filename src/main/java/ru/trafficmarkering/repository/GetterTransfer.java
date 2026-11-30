@@ -18,4 +18,12 @@ public interface GetterTransfer {
     List<Transfer> getOverdue(WalletTransactionType type, WalletTransactionStatus status, Instant now);
 
     List<Transfer> getWithoutUsdtRate(Collection<WalletTransactionStatus> statuses);
+
+    /**
+     * Публичные номера операций этого типа и статусов, у которых тот же номер транзакции TRON —
+     * без учёта регистра и пробелов по краям; операция {@code excludeTransactionId} не в счёт.
+     * {@code txId} уже нормализован: обрезан и в нижнем регистре.
+     */
+    List<String> getPublicIdsByTxId(WalletTransactionType type, String txId, Long excludeTransactionId,
+                                    Collection<WalletTransactionStatus> statuses);
 }

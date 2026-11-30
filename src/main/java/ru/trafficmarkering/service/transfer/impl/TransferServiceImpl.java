@@ -38,6 +38,8 @@ import java.time.Instant;
 import java.util.Comparator;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
 
@@ -51,6 +53,10 @@ class TransferServiceImpl implements TransferService {
     /** Заявки, по которым ещё могут ходить деньги: им нужен курс, даже если они созданы до его фиксации */
     private static final Set<WalletTransactionStatus> UNSETTLED = EnumSet.of(
             WalletTransactionStatus.PENDING, WalletTransactionStatus.SENT, WalletTransactionStatus.EXPIRED);
+
+    /** Пополнения, к которым перевод уже приложен или зачислен: второй раз тот же перевод к заявке не принимаем */
+    private static final Set<WalletTransactionStatus> TX_ID_CLAIMED = EnumSet.of(
+            WalletTransactionStatus.SENT, WalletTransactionStatus.CONFIRMED);
 
     private static final Comparator<WalletTransaction> OPEN_FIRST = Comparator
             .comparingInt((WalletTransaction transaction) -> transaction.getStatus().isOpen() ? 0 : 1)
@@ -105,7 +111,14 @@ class TransferServiceImpl implements TransferService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Время на оплату заявки вышло — создайте новую заявку на пополнение");
         }
-        transfer.attach(trimToNull(request.getTxId()), requireProofKeys(request.getProofKeys()));
+        List<String> proofKeys = requireProofKeys(request.getProofKeys());
+        String txId = normalizeTxId(request.getTxId());
+        if (!topUpsWithTxId(txId, transaction, TX_ID_CLAIMED).isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Этот номер транзакции уже указан в другой заявке на пополнение: один перевод зачисляется один раз. "
+                            + "Если это ошибка, напишите менеджеру финансов @getoffermanager");
+        }
+        transfer.attach(txId, proofKeys);
         saverTransfer.save(transfer);
         transaction.setStatus(WalletTransactionStatus.SENT);
         return detail(transaction, transfer);
@@ -189,6 +202,16 @@ class TransferServiceImpl implements TransferService {
                     "Заявка уже закрыта: " + transaction.getStatus().getDescription().toLowerCase());
         }
         Transfer transfer = requireTransfer(transaction);
+        // Кошелёк заказчика блокируем до сверки: подтверждения двух его заявок с одним хешем идут по очереди,
+        // и вторая уже видит первую зачисленной, даже если обе успели попасть в SENT одновременно
+        ledger.lockWallet(transaction.getWallet().getUser());
+        List<String> credited = topUpsWithTxId(normalizeTxId(transfer.getTxId()), transaction,
+                EnumSet.of(WalletTransactionStatus.CONFIRMED));
+        if (!credited.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Перевод с этим номером транзакции уже зачислен по заявке " + credited.get(0)
+                            + " — эту заявку отклоните как повтор");
+        }
         ledger.settle(transaction, WalletTransactionStatus.CONFIRMED);
         transfer.confirm(actor);
         saverTransfer.save(transfer);
@@ -216,6 +239,30 @@ class TransferServiceImpl implements TransferService {
         return operationReader.rows(getterWalletTransaction.getByType(WalletTransactionType.PAYOUT).stream()
                 .sorted(OPEN_FIRST)
                 .toList());
+    }
+
+    @Override
+    @Transactional
+    public OperationDetailDTO takePayout(String publicId) {
+        User actor = currentUserService.require(Role.FINANCE_MANAGER);
+        WalletTransaction transaction = requireExternal(publicId);
+        if (transaction.getType() != WalletTransactionType.PAYOUT) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Это не заявка на выплату");
+        }
+        if (transaction.getStatus() != WalletTransactionStatus.PENDING) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Взять в работу можно только заявку в ожидании, сейчас она "
+                            + transaction.getStatus().getDescription().toLowerCase());
+        }
+        Transfer transfer = requireTransfer(transaction);
+        User taken = transfer.getProcessedBy();
+        if (taken != null && !Objects.equals(taken.getId(), actor.getId())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Заявку уже взял в работу " + taken.getName());
+        }
+        // processedBy у заявки в PENDING и есть отметка «взята»: после неё креатор не может отменить заявку
+        transfer.setProcessedBy(actor);
+        saverTransfer.save(transfer);
+        return detail(transaction, transfer);
     }
 
     @Override
@@ -314,7 +361,7 @@ class TransferServiceImpl implements TransferService {
 
     private List<String> requireProofKeys(List<String> keys) {
         List<String> proofKeys = keys == null ? List.of()
-                : keys.stream().map(String::trim).filter(key -> !key.isEmpty()).toList();
+                : keys.stream().filter(Objects::nonNull).map(String::trim).filter(key -> !key.isEmpty()).toList();
         if (proofKeys.isEmpty()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Приложите хотя бы один скриншот или файл перевода");
         }
@@ -325,6 +372,20 @@ class TransferServiceImpl implements TransferService {
             }
         }
         return proofKeys;
+    }
+
+    private List<String> topUpsWithTxId(String txId, WalletTransaction transaction,
+                                        Set<WalletTransactionStatus> statuses) {
+        if (txId == null) {
+            return List.of();
+        }
+        return getterTransfer.getPublicIdsByTxId(WalletTransactionType.TOP_UP, txId, transaction.getId(), statuses);
+    }
+
+    /** Хеш TRON — шестнадцатеричный: регистр и пробелы по краям не делают из одного перевода два разных */
+    private String normalizeTxId(String value) {
+        String txId = trimToNull(value);
+        return txId != null ? txId.toLowerCase(Locale.ROOT) : null;
     }
 
     private OperationDetailDTO detail(WalletTransaction transaction, Transfer transfer) {

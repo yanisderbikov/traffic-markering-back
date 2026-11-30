@@ -99,7 +99,8 @@ public class FinanceController {
 
     @Operation(summary = "Подтвердить поступление по заявке на пополнение",
             description = "Пока заявка открыта (PENDING или SENT): USDT пришли на адрес платформы, "
-                    + "сумма зачисляется на баланс заказчика, заявка переходит в CONFIRMED",
+                    + "сумма зачисляется на баланс заказчика, заявка переходит в CONFIRMED. "
+                    + "409 — перевод с тем же номером транзакции уже зачислен по другой заявке",
             security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/top-ups/{publicId}/confirm")
     public ResponseEntity<OperationDetailDTO> confirmTopUp(@PathVariable("publicId") String publicId) {
@@ -124,9 +125,20 @@ public class FinanceController {
         return ResponseEntity.ok(transferService.payouts());
     }
 
+    @Operation(summary = "Взять выплату в работу",
+            description = "Только из PENDING, до перевода USDT: финансист становится исполнителем (processedByName), "
+                    + "и креатор больше не может отменить заявку и вернуть сумму в баланс. Повторный вызов тем же "
+                    + "финансистом ничего не меняет; 409 — заявка не в PENDING или её уже взял другой финансист",
+            security = @SecurityRequirement(name = "Bearer"))
+    @PostMapping("/payouts/{publicId}/take")
+    public ResponseEntity<OperationDetailDTO> takePayout(@PathVariable("publicId") String publicId) {
+        return ResponseEntity.ok(transferService.takePayout(publicId));
+    }
+
     @Operation(summary = "Отметить выплату отправленной",
             description = "Только из PENDING. Номер транзакции и скриншоты обязательны; "
-                    + "заявка переходит в SENT и ждёт подтверждения креатора",
+                    + "заявка переходит в SENT и ждёт подтверждения креатора. Взять заявку в работу заранее "
+                    + "не обязательно: исполнителем становится тот, кто отметил отправку",
             security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/payouts/{publicId}/sent")
     public ResponseEntity<OperationDetailDTO> markPayoutSent(@PathVariable("publicId") String publicId,

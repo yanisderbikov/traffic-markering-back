@@ -30,6 +30,8 @@ public interface TransferService {
 
     List<OperationRowDTO> payouts();
 
+    OperationDetailDTO takePayout(String publicId);
+
     OperationDetailDTO markPayoutSent(String publicId, TransferSentRequestDTO request);
 
     OperationDetailDTO reject(String publicId, TransferRejectRequestDTO request);

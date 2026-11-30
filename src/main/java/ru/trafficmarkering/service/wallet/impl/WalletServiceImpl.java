@@ -36,7 +36,6 @@ import java.time.Instant;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -184,13 +183,32 @@ class WalletServiceImpl implements WalletService {
     @Transactional(readOnly = true)
     public List<OperationRowDTO> operations(Long userId, WalletTransactionType type, WalletTransactionStatus status) {
         currentUserService.require(Role.FINANCE_MANAGER);
-        List<WalletTransaction> transactions = getterWalletTransaction.getAllWithDetails().stream()
-                .filter(transaction -> userId == null
-                        || Objects.equals(transaction.getWallet().getUser().getId(), userId))
+        List<WalletTransaction> transactions = narrowestSelection(userId, type, status).stream()
                 .filter(transaction -> type == null || transaction.getType() == type)
                 .filter(transaction -> status == null || transaction.getStatus() == status)
                 .toList();
         return operationReader.rows(transactions);
+    }
+
+    /**
+     * Самый узкий из заданных фильтров уходит в запрос к базе, остальные досеиваются в памяти уже на малой
+     * выборке: журнал растёт с каждым начислением, и тянуть его целиком ради одного заказчика нельзя.
+     * У пользователя ровно один кошелёк (wallet.user_id уникален), поэтому фильтр по нему — это его кошелёк.
+     */
+    private List<WalletTransaction> narrowestSelection(Long userId, WalletTransactionType type,
+                                                       WalletTransactionStatus status) {
+        if (userId != null) {
+            return getterWallet.getByUserId(userId)
+                    .map(wallet -> getterWalletTransaction.getByWalletId(wallet.getId()))
+                    .orElse(List.of());
+        }
+        if (type != null) {
+            return getterWalletTransaction.getByType(type);
+        }
+        if (status != null) {
+            return getterWalletTransaction.getByStatus(status);
+        }
+        return getterWalletTransaction.getAllWithDetails();
     }
 
     @Override

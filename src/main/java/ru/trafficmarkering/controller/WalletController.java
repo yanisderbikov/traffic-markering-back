@@ -82,7 +82,8 @@ public class WalletController {
 
     @Operation(summary = "Отметить заявку на пополнение оплаченной",
             description = "Только из PENDING: скриншоты или файлы перевода обязательны, номер транзакции — по желанию. "
-                    + "Заявка переходит в SENT и ждёт проверки финансиста",
+                    + "Заявка переходит в SENT и ждёт проверки финансиста. 409 — тот же номер транзакции "
+                    + "(без учёта регистра и пробелов) уже указан в другой оплаченной или зачисленной заявке",
             security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/top-ups/{publicId}/paid")
     public ResponseEntity<OperationDetailDTO> markTopUpPaid(@PathVariable("publicId") String publicId,

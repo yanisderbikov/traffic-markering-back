@@ -22,6 +22,8 @@ import ru.trafficmarkering.repository.GetterViewSnapshot;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
 import org.springframework.test.util.ReflectionTestUtils;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import ru.trafficmarkering.model.application.ApplicationStatus;
 import ru.trafficmarkering.model.application.PlacementState;
 import ru.trafficmarkering.model.campaign.Campaign;
@@ -81,10 +83,12 @@ class EarningsServiceImplTest {
     private final UsdtRateService usdtRateService = mock(UsdtRateService.class);
 
     private final WalletLedger ledger = WalletLedgerTestSupport.ledger(getterWallet, saverWallet, getterWalletTransaction, saverWalletTransaction);
+    private final EarningsCreditor creditor = new EarningsCreditor(ledger, getterApplication, saverApplication,
+            getterViewSnapshot, creatorTrustService, fraudProperties);
     private final EarningsServiceImpl service = new EarningsServiceImpl(ledger,
             WalletLedgerTestSupport.reader(getterTransfer, fileStorage), getterWalletTransaction,
-            getterTransfer, saverTransfer, getterApplication, saverApplication, currentUserService,
-            getterViewSnapshot, creatorTrustService, fraudProperties, usdtRateService, new CommissionProperties());
+            getterTransfer, saverTransfer, getterApplication, currentUserService, creatorTrustService,
+            usdtRateService, new CommissionProperties(), creditor);
 
     private final User creator = User.builder().id(1L).username("anna@traffic.ru").name("Аня").role(Role.CREATOR).build();
     private final Wallet wallet = Wallet.builder().id(10L).user(creator).balanceKopecks(7_000_00L).build();
@@ -113,7 +117,7 @@ class EarningsServiceImplTest {
         when(creatorTrustService.levelOf(any())).thenReturn(TrustLevel.TRUSTED);
         when(usdtRateService.current()).thenReturn(new UsdtRateDTO(
                 new BigDecimal("86.76"), new BigDecimal("86.73"), Instant.now().toString(), "Rapira"));
-        ReflectionTestUtils.setField(service, "holdDays", 0);
+        ReflectionTestUtils.setField(creditor, "holdDays", 0);
     }
 
     private WalletTransaction payout(long amount, WalletTransactionStatus status) {
@@ -187,6 +191,24 @@ class EarningsServiceImplTest {
                 .isInstanceOf(ResponseStatusException.class)
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode())
                 .isEqualTo(HttpStatus.CONFLICT);
+    }
+
+    @Test
+    void cancelPayoutIsRefusedOnceFinanceTookIt() {
+        WalletTransaction pending = payout(5_000_00L, WalletTransactionStatus.PENDING);
+        wallet.setBalanceKopecks(2_000_00L);
+        User finance = User.builder().id(2L).username("money@traffic.ru").name("Маша").role(Role.FINANCE_MANAGER).build();
+        when(getterWalletTransaction.getByPublicIdForUpdate("PO000100")).thenReturn(Optional.of(pending));
+        when(getterTransfer.getByTransactionId(100L)).thenReturn(Optional.of(
+                Transfer.builder().transaction(pending).tronAddress(TRON).processedBy(finance).build()));
+
+        assertThatThrownBy(() -> service.cancelPayout("PO000100"))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        assertThat(pending.getStatus()).isEqualTo(WalletTransactionStatus.PENDING);
+        assertThat(wallet.balance()).isEqualTo(2_000_00L);
+        verify(saverWallet, never()).save(any());
     }
 
     @Test
@@ -324,6 +346,46 @@ class EarningsServiceImplTest {
     }
 
     @Test
+    void creditAccruedKeepsCreditingOthersWhenOneCreatorFailsAndCatchesUpOnRerun() {
+        User other = User.builder().id(2L).username("boris@traffic.ru").name("Борис").role(Role.CREATOR).build();
+        Wallet otherWallet = Wallet.builder().id(20L).user(other).balanceKopecks(0L).build();
+        Campaign campaign = campaign(100_00L);
+        Application broken = application(campaign, 400_00L, 0L);
+        broken.setCreator(other);
+        Application fine = application(campaign, 1_000_00L, 0L);
+        // Креатор со сбоем идёт первым: прогон не должен на нём оборваться
+        when(getterApplication.getCreditable()).thenReturn(List.of(broken, fine));
+        when(getterApplication.getByCreatorId(2L)).thenReturn(List.of(broken));
+        when(getterApplication.getByCreatorId(1L)).thenReturn(List.of(fine));
+        when(getterWallet.getByUserIdForUpdate(2L))
+                .thenThrow(new RuntimeException("deadlock detected"))
+                .thenReturn(Optional.of(otherWallet));
+
+        assertThat(service.creditAccrued()).isEqualTo(1);
+        assertThat(wallet.balance()).isEqualTo(7_000_00L + 1_000_00L);
+        assertThat(fine.getCreditedKopecks()).isEqualTo(1_000_00L);
+        assertThat(broken.getCreditedKopecks()).isZero();
+        assertThat(otherWallet.balance()).isZero();
+
+        // Следующий прогон доначисляет только то, что не дошло, и ничего не задваивает
+        assertThat(service.creditAccrued()).isEqualTo(1);
+        assertThat(otherWallet.balance()).isEqualTo(400_00L);
+        assertThat(broken.getCreditedKopecks()).isEqualTo(400_00L);
+        assertThat(wallet.balance()).isEqualTo(7_000_00L + 1_000_00L);
+    }
+
+    @Test
+    void creditAccruedCreditsEachCreatorInItsOwnTransaction() throws NoSuchMethodException {
+        // Общая транзакция на прогон откатывала бы всем зачисления из-за сбоя у одного креатора
+        assertThat(EarningsServiceImpl.class.getMethod("creditAccrued").getAnnotation(Transactional.class)).isNull();
+        Transactional perCreator = EarningsCreditor.class
+                .getMethod("creditCreator", Long.class, List.class, Instant.class)
+                .getAnnotation(Transactional.class);
+        assertThat(perCreator).isNotNull();
+        assertThat(perCreator.propagation()).isEqualTo(Propagation.REQUIRES_NEW);
+    }
+
+    @Test
     void creditAccruedSkipsApplicationsWithoutNewMoney() {
         Campaign campaign = campaign(100_00L);
         Application settled = application(campaign, 500_00L, 500_00L);
@@ -457,7 +519,7 @@ class EarningsServiceImplTest {
     void creditAccruedPaysOnlyViewsOlderThanHoldWindow() {
         // Ставка 100 ₽ за тысячу: неделю назад было 10 000 просмотров, сейчас 30 000 —
         // созрело только 1 000 ₽, остальное подождёт
-        ReflectionTestUtils.setField(service, "holdDays", 7);
+        ReflectionTestUtils.setField(creditor, "holdDays", 7);
         Campaign campaign = campaign(100_00L);
         campaign.setRatePerThousandKopecks(100_00L);
         Application application = application(campaign, 3_000_00L, 0L);
@@ -480,7 +542,7 @@ class EarningsServiceImplTest {
 
     @Test
     void creditAccruedHoldsEverythingWithoutMaturedSnapshot() {
-        ReflectionTestUtils.setField(service, "holdDays", 7);
+        ReflectionTestUtils.setField(creditor, "holdDays", 7);
         Campaign campaign = campaign(100_00L);
         campaign.setRatePerThousandKopecks(100_00L);
         Application application = application(campaign, 3_000_00L, 0L);
@@ -496,7 +558,7 @@ class EarningsServiceImplTest {
     @Test
     void creditAccruedUsesCurrentCountWhenPlatformRemovedViews() {
         // Неделю назад было 10 000, площадка списала ботов до 6 000 — платим по 6 000
-        ReflectionTestUtils.setField(service, "holdDays", 7);
+        ReflectionTestUtils.setField(creditor, "holdDays", 7);
         Campaign campaign = campaign(100_00L);
         campaign.setRatePerThousandKopecks(100_00L);
         Application application = application(campaign, 1_000_00L, 0L);
@@ -513,7 +575,7 @@ class EarningsServiceImplTest {
 
     @Test
     void creditAccruedCapsMaturedViewsForNewCreator() {
-        ReflectionTestUtils.setField(service, "holdDays", 7);
+        ReflectionTestUtils.setField(creditor, "holdDays", 7);
         fraudProperties.setNewCreatorMaxPayableViews(5_000L);
         when(creatorTrustService.levelOf(1L)).thenReturn(TrustLevel.NEW);
         Campaign campaign = campaign(100_00L);
@@ -534,7 +596,7 @@ class EarningsServiceImplTest {
     void creditAccruedSnapshotWorkPaysBaseUntilBonusEarned() {
         // «Ссылка и промокод»: 10 000 просмотров зафиксированы при подаче 8 дней назад, ставка 50 + 30 + 20 ₽.
         // Ссылка подтверждена, но срок размещения не кончился, промокод ждёт проверки — в кошелёк только база
-        ReflectionTestUtils.setField(service, "holdDays", 7);
+        ReflectionTestUtils.setField(creditor, "holdDays", 7);
         Campaign campaign = campaign(100_00L);
         campaign.setPaymentModel(PaymentModel.SNAPSHOT);
         Application application = application(campaign, 1_000_00L, 0L);
@@ -560,7 +622,7 @@ class EarningsServiceImplTest {
 
     @Test
     void creditAccruedSnapshotWorkWaitsForHoldWindow() {
-        ReflectionTestUtils.setField(service, "holdDays", 7);
+        ReflectionTestUtils.setField(creditor, "holdDays", 7);
         Campaign campaign = campaign(100_00L);
         campaign.setPaymentModel(PaymentModel.SNAPSHOT);
         Application application = application(campaign, 500_00L, 0L);

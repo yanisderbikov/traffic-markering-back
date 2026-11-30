@@ -1,6 +1,7 @@
 package ru.trafficmarkering.dto.wallet;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
@@ -22,6 +23,7 @@ public class WalletOperationRequestDTO {
 
     @NotNull(message = "Сумма обязательна")
     @Positive(message = "Сумма должна быть больше нуля")
+    @Max(value = AmountLimits.MAX_KOPECKS, message = "Сумма должна быть не больше 1 000 000 000 ₽")
     @Schema(description = "Сумма в копейках", requiredMode = Schema.RequiredMode.REQUIRED, example = "5000000")
     private Long amountKopecks;
 
@@ -34,7 +36,7 @@ public class WalletOperationRequestDTO {
     @NotEmpty(message = "Приложите хотя бы один скриншот")
     @Size(max = 10, message = "Не больше 10 скриншотов")
     @Schema(description = "Ключи скриншотов из /api/files/transfer-proof/presign", requiredMode = Schema.RequiredMode.REQUIRED)
-    private List<@Size(max = 512) String> proofKeys;
+    private List<@NotNull(message = "Ключ файла не может быть пустым") @Size(max = 512) String> proofKeys;
 
     @Size(max = 64)
     @Schema(description = "Адрес TRON заказчика, куда ушли USDT",

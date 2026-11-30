@@ -6,6 +6,7 @@ import lombok.AllArgsConstructor;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.stereotype.Component;
 import ru.trafficmarkering.model.wallet.WalletTransaction;
+import ru.trafficmarkering.model.wallet.WalletTransactionStatus;
 import ru.trafficmarkering.model.wallet.WalletTransactionType;
 import ru.trafficmarkering.repository.GetterWalletTransaction;
 import ru.trafficmarkering.repository.SaverWalletTransaction;
@@ -83,6 +84,16 @@ class WalletTransactionManager implements GetterWalletTransaction, SaverWalletTr
     public List<WalletTransaction> getByType(WalletTransactionType type) {
         try {
             return walletTransactionRepo.findByType(type);
+        } catch (Exception e) {
+            log.error(e);
+            throw new RuntimeException("Database exception", e);
+        }
+    }
+
+    @Override
+    public List<WalletTransaction> getByStatus(WalletTransactionStatus status) {
+        try {
+            return walletTransactionRepo.findByStatus(status);
         } catch (Exception e) {
             log.error(e);
             throw new RuntimeException("Database exception", e);

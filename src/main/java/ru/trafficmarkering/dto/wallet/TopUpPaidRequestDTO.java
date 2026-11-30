@@ -2,6 +2,7 @@ package ru.trafficmarkering.dto.wallet;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
@@ -24,5 +25,5 @@ public class TopUpPaidRequestDTO {
     @NotEmpty(message = "Приложите хотя бы один скриншот или файл перевода")
     @Size(max = 10, message = "Не больше 10 файлов")
     @Schema(description = "Ключи файлов из /api/files/transfer-proof/presign", requiredMode = Schema.RequiredMode.REQUIRED)
-    private List<@Size(max = 512) String> proofKeys;
+    private List<@NotNull(message = "Ключ файла не может быть пустым") @Size(max = 512) String> proofKeys;
 }

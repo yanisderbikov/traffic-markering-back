@@ -68,6 +68,21 @@ class TransferManager implements GetterTransfer, SaverTransfer {
     }
 
     @Override
+    public List<String> getPublicIdsByTxId(WalletTransactionType type, String txId, Long excludeTransactionId,
+                                           Collection<WalletTransactionStatus> statuses) {
+        if (txId == null || txId.isBlank() || statuses == null || statuses.isEmpty()) {
+            return List.of();
+        }
+        try {
+            return transferRepo.findPublicIdsByTxId(type, txId, excludeTransactionId != null ? excludeTransactionId : -1L,
+                    statuses);
+        } catch (Exception e) {
+            log.error(e);
+            throw new RuntimeException("Database exception", e);
+        }
+    }
+
+    @Override
     public Transfer save(Transfer transfer) {
         try {
             return transferRepo.saveAndFlush(transfer);

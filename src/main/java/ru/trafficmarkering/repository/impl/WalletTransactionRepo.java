@@ -5,6 +5,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 import ru.trafficmarkering.model.wallet.WalletTransaction;
+import ru.trafficmarkering.model.wallet.WalletTransactionStatus;
 import ru.trafficmarkering.model.wallet.WalletTransactionType;
 
 import java.util.List;
@@ -35,4 +36,9 @@ interface WalletTransactionRepo extends JpaRepository<WalletTransaction, Long> {
             + "left join fetch t.campaign left join fetch t.actor "
             + "where t.type = :type order by t.createdAt desc, t.id desc")
     List<WalletTransaction> findByType(@Param("type") WalletTransactionType type);
+
+    @Query("select t from WalletTransaction t join fetch t.wallet w join fetch w.user "
+            + "left join fetch t.campaign left join fetch t.actor "
+            + "where t.status = :status order by t.createdAt desc, t.id desc")
+    List<WalletTransaction> findByStatus(@Param("status") WalletTransactionStatus status);
 }

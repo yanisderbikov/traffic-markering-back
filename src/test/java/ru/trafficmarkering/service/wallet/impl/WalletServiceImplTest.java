@@ -39,6 +39,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -284,6 +285,8 @@ class WalletServiceImplTest {
                 .type(WalletTransactionType.EARNING).amountKopecks(50_00L).balanceAfterKopecks(50_00L)
                 .status(WalletTransactionStatus.DONE).campaign(campaign).build();
         when(getterWalletTransaction.getAllWithDetails()).thenReturn(List.of(earning, allocation, topUp));
+        when(getterWalletTransaction.getByWalletId(10L)).thenReturn(List.of(allocation, topUp));
+        when(getterWalletTransaction.getByType(WalletTransactionType.EARNING)).thenReturn(List.of(earning));
 
         List<OperationRowDTO> all = service.operations(null, null, null);
         assertThat(all).extracting(OperationRowDTO::publicId).containsExactly("EA000003", "AL000002", "TU000001");
@@ -299,6 +302,25 @@ class WalletServiceImplTest {
                 .containsExactly("AL000002", "TU000001");
         assertThat(service.operations(null, WalletTransactionType.EARNING, null))
                 .extracting(OperationRowDTO::publicId).containsExactly("EA000003");
+        assertThat(service.operations(1L, WalletTransactionType.TOP_UP, null))
+                .extracting(OperationRowDTO::publicId).containsExactly("TU000001");
+        // Весь журнал поднимается только без фильтров — фильтр уходит в запрос к базе
+        verify(getterWalletTransaction, times(1)).getAllWithDetails();
+    }
+
+    @Test
+    void operationsFilterByStatusInDatabaseAndShowNothingForUserWithoutWallet() {
+        when(currentUserService.require(Role.FINANCE_MANAGER)).thenReturn(finance);
+        WalletTransaction pending = WalletTransaction.builder().id(7L).publicId("PO000007").wallet(wallet)
+                .type(WalletTransactionType.PAYOUT).amountKopecks(-100_00L).balanceAfterKopecks(900_00L)
+                .status(WalletTransactionStatus.PENDING).build();
+        when(getterWalletTransaction.getByStatus(WalletTransactionStatus.PENDING)).thenReturn(List.of(pending));
+        when(getterWallet.getByUserId(99L)).thenReturn(Optional.empty());
+
+        assertThat(service.operations(null, null, WalletTransactionStatus.PENDING))
+                .extracting(OperationRowDTO::publicId).containsExactly("PO000007");
+        assertThat(service.operations(99L, null, null)).isEmpty();
+        verify(getterWalletTransaction, never()).getAllWithDetails();
     }
 
     private void foreignTopUp() {

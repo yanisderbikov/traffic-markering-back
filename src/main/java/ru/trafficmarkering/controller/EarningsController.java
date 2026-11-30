@@ -76,7 +76,8 @@ public class EarningsController {
     }
 
     @Operation(summary = "Отменить заявку",
-            description = "Только пока финансист её не отправил (PENDING); деньги возвращаются в доступные",
+            description = "Только пока заявка в PENDING и финансист не взял её в работу; деньги возвращаются "
+                    + "в доступные. 409 — заявка уже у финансиста (processedByName заполнено) или отправлена",
             security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/payouts/{publicId}/cancel")
     public ResponseEntity<OperationDetailDTO> cancelPayout(@PathVariable("publicId") String publicId) {
