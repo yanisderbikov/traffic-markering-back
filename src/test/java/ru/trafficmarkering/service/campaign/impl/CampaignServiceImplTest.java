@@ -490,4 +490,96 @@ class CampaignServiceImplTest {
         assertThat(active.getMinPaidViews()).isEqualTo(5_000L);
         assertThat(active.getViewRegion()).isEqualTo(ViewRegion.CIS);
     }
+
+    @Test
+    void updateLowersRateWithoutTouchingThresholdOfSubmittedVideos() {
+        // Порог 500 ₽ при ставке 350 ₽ — 1429 просмотров. Ставку снизили до 300 ₽, а фронт пересчитал те же 500 ₽
+        // в 1667 просмотров: порог заказчик не трогал, а поданным роликам (ставка у них прежняя) он вырос бы
+        Campaign active = running(CampaignStatus.ACTIVE, 50_000_00L, 1_000_00L);
+        active.setMinPaidViews(1_429L);
+        hasApplications(active, application(ApplicationStatus.APPROVED, 0L));
+
+        service.update(active.getId(), sameTerms(active).ratePerThousandKopecks(300_00L).minPaidViews(1_667L).build());
+
+        assertThat(active.getRatePerThousandKopecks()).isEqualTo(300_00L);
+        assertThat(active.getMinPaidViews()).isEqualTo(1_429L);
+        verify(campaignAccrualService).recalculate(active);
+    }
+
+    @Test
+    void updateIgnoresThresholdDriftFromRublesRoundTripOfUntouchedForm() {
+        // Фронт показывает порог в рублях с округлением до рубля и шлёт обратно просмотры: 715 по 700 ₽ — 500,5 ₽,
+        // на форме 501 ₽, обратно 716. Правка описания не должна упираться в «ужесточение порога»
+        assertThresholdKept(700_00L, 715L, 716L);
+        // Порог с копейками: 150,50 ₽ по 350 ₽ — 430 просмотров, на форме 151 ₽, обратно 432
+        assertThresholdKept(350_00L, 430L, 432L);
+        // Порог в просмотрах, записанный не формулой фронта: 1500 по 333 ₽ — 499,5 ₽, на форме 500 ₽, обратно 1502
+        assertThresholdKept(333_00L, 1_500L, 1_502L);
+    }
+
+    private void assertThresholdKept(long rateKopecks, long storedViews, long sentViews) {
+        Campaign active = running(CampaignStatus.ACTIVE, 50_000_00L, 1_000_00L);
+        active.setRatePerThousandKopecks(rateKopecks);
+        active.setMinPaidViews(storedViews);
+        hasApplications(active, application(ApplicationStatus.PENDING, 0L));
+
+        service.update(active.getId(), sameTerms(active).description("Новое описание").minPaidViews(sentViews).build());
+
+        assertThat(active.getDescription()).isEqualTo("Новое описание");
+        assertThat(active.getMinPaidViews()).isEqualTo(storedViews);
+    }
+
+    @Test
+    void completedCampaignReturnsRemainderThroughFormWithRecomputedThreshold() {
+        // Фронт шлёт форму целиком: порог, «сдвинутый» округлением, не мешает забрать остаток бюджета
+        Campaign completed = running(CampaignStatus.COMPLETED, 50_000_00L, 1_000_00L);
+        completed.setRatePerThousandKopecks(700_00L);
+        completed.setMinPaidViews(715L);
+        completed.setSpentKopecks(3_000_00L);
+        hasApplications(completed, application(ApplicationStatus.APPROVED, 3_000_00L));
+
+        service.update(completed.getId(), sameTerms(completed).budgetKopecks(3_000_00L).minPaidViews(716L).build());
+
+        assertThat(completed.getBudgetKopecks()).isEqualTo(3_000_00L);
+        assertThat(completed.getMinPaidViews()).isEqualTo(715L);
+        verify(walletService).reallocate(completed, 50_000_00L, 3_000_00L);
+    }
+
+    @Test
+    void updateStillRefusesRealThresholdRiseAlongWithRateChange() {
+        // Порог подняли на самом деле — с 500 ₽ до 700 ₽ — и заодно сменили ставку: это ужесточение
+        Campaign active = running(CampaignStatus.ACTIVE, 50_000_00L, 1_000_00L);
+        active.setMinPaidViews(1_429L);
+        hasApplications(active, application(ApplicationStatus.APPROVED, 0L));
+
+        assertThatThrownBy(() -> service.update(active.getId(),
+                sameTerms(active).ratePerThousandKopecks(300_00L).minPaidViews(2_334L).build()))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+                    assertThat(e.getReason()).contains("порог оплачиваемых просмотров");
+                });
+        assertThat(active.getMinPaidViews()).isEqualTo(1_429L);
+        assertThat(active.getRatePerThousandKopecks()).isEqualTo(350_00L);
+    }
+
+    @Test
+    void pausedCampaignCannotRaiseMinPayoutOfSubmittedVideos() {
+        // Порог вывода держит зачисления: подними его на паузе — одобренный ролик так и не получит денег,
+        // а пока ничего не зачислено, заказчик может его отклонить и забрать бюджет
+        Campaign paused = running(CampaignStatus.PAUSED, 50_000_00L, 1_000_00L);
+        hasApplications(paused, application(ApplicationStatus.APPROVED, 0L));
+
+        assertThatThrownBy(() -> service.update(paused.getId(),
+                sameTerms(paused).minPayoutKopecks(10_000_000_00L).build()))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+                    assertThat(e.getReason()).contains("порог вывода");
+                });
+        assertThat(paused.getMinPayoutKopecks()).isEqualTo(1_000_00L);
+        verify(walletService, never()).reallocate(any(), anyLong(), anyLong());
+
+        // Снизить порог можно: деньги до креаторов дойдут раньше
+        service.update(paused.getId(), sameTerms(paused).minPayoutKopecks(500_00L).build());
+        assertThat(paused.getMinPayoutKopecks()).isEqualTo(500_00L);
+    }
 }

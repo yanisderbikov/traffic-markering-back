@@ -211,31 +211,65 @@ class ApplicationServiceImpl implements ApplicationService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Заказчик может только одобрить, отклонить или завершить отклик");
         }
-        requireCustomerTransition(application, request.getStatus());
+        requireCustomerTransition(application, request.getStatus(), customer);
 
         decide(application, request, customer);
         return toDtoFor(requireApplication(id), customer);
     }
 
     /**
-     * Отказ окончателен: ключ ролика после него свободен, креатор может подать ролик заново, и возврат старого
-     * отклика в оплату обошёл бы и проверку дублей, и лимит роликов, и решение модератора.
+     * Отказ окончателен для заказчика: ключ ролика после него свободен, креатор мог подать ролик заново, и возврат
+     * старого отклика в оплату обошёл бы и проверку дублей, и лимит роликов, и решение модератора. Ошибочный отказ
+     * исправляет поддержка — см. requireRestorable.
      * Отклонить одобренный ролик можно, пока по нему ничего не ушло в кошелёк креатора: зачисленное не списывается.
      */
-    private void requireCustomerTransition(Application application, ApplicationStatus next) {
+    private void requireCustomerTransition(Application application, ApplicationStatus next, User decider) {
         ApplicationStatus current = application.getStatus();
         if (current == ApplicationStatus.IN_PROGRESS) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Креатор ещё не приложил ролик");
         }
         if (current == ApplicationStatus.REJECTED) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Ролик уже отклонён — решение не меняется. Креатор может подать его заново");
+            requireRestorable(application, next, decider);
+            return;
         }
         long credited = application.getCreditedKopecks() != null ? application.getCreditedKopecks() : 0L;
         if (next == ApplicationStatus.REJECTED && credited > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "По ролику уже зачислены деньги креатору — отклонить его нельзя. "
                             + "Если просмотры накручены, напишите в поддержку");
+        }
+    }
+
+    /**
+     * Подать отклонённый ролик заново креатор может не всегда: объявление на паузе, завершено или истекло,
+     * а работу «ссылка и промокод» старше недели с публикации не примут. Поэтому ошибочный отказ возвращает
+     * в оплату админ — с теми проверками, которые прошёл бы ролик при новой подаче: тот же ролик не подан
+     * заново (иначе его оплатили бы дважды) и лимит роликов креатора по объявлению не выбран.
+     */
+    private void requireRestorable(Application application, ApplicationStatus next, User decider) {
+        if (!decider.getRole().isAdmin()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Ролик уже отклонён — решение не меняется. Если отклонили по ошибке, напишите в поддержку");
+        }
+        if (next == ApplicationStatus.REJECTED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Ролик уже отклонён");
+        }
+        if (application.getVideoKey() != null) {
+            getterApplication.getActiveByVideoKey(application.getVideoKey()).ifPresent(existing -> {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Этот ролик уже подан заново — отклик " + existing.getPublicId()
+                                + ": решение принимайте по нему");
+            });
+        }
+        Campaign campaign = application.getCampaign();
+        if (campaign.limitsVideosPerCreator()) {
+            long submitted = getterApplication.countActiveByCampaignIdAndCreatorId(campaign.getId(),
+                    application.getCreator().getId());
+            if (submitted >= campaign.getMaxVideosPerCreator()) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Креатор уже выбрал лимит роликов по объявлению (" + campaign.getMaxVideosPerCreator()
+                                + ") — вернуть отклонённый в оплату нельзя");
+            }
         }
     }
 
@@ -286,7 +320,9 @@ class ApplicationServiceImpl implements ApplicationService {
         if (status == ApplicationStatus.REJECTED && reason == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Укажите причину отказа: её увидит креатор");
         }
-        if (application.getStatus() == ApplicationStatus.PENDING || status == ApplicationStatus.REJECTED) {
+        // Возврат отклонённого в оплату — тоже решение: подпись того, кто отклонял, к нему уже не относится
+        if (application.getStatus() == ApplicationStatus.PENDING || application.getStatus() == ApplicationStatus.REJECTED
+                || status == ApplicationStatus.REJECTED) {
             application.setModeratedAt(Instant.now());
             application.setModeratedBy(moderator);
             if (moderator != null) {

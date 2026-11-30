@@ -442,7 +442,75 @@ class ApplicationServiceImplTest {
                     () -> service.updateStatus(application.getId(),
                             new ApplicationStatusUpdateRequestDTO(next, "Ещё раз")));
             assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
+            // Подать заново можно не всегда (пауза, истёкший срок, работа старше недели) — не обещаем
+            assertEquals("Ролик уже отклонён — решение не меняется. Если отклонили по ошибке, напишите в поддержку",
+                    error.getReason());
         }
+        assertEquals(ApplicationStatus.REJECTED, application.getStatus());
+        verify(saverApplication, never()).save(any());
+    }
+
+    private Application rejectedByCustomer(Campaign campaign) {
+        Application application = pending(campaign);
+        application.setVideoKey("YOUTUBE_SHORTS:dQw4w9WgXcQ");
+        application.setStatus(ApplicationStatus.REJECTED);
+        application.setRejectionReason("Не та тематика");
+        application.setModeratedBy(customer);
+        when(currentUserService.require(Role.CUSTOMER)).thenReturn(manager);
+        when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
+        return application;
+    }
+
+    @Test
+    void updateStatus_adminRestoresWronglyRejectedVideo() {
+        // Заказчик отклонил по ошибке, а подать заново креатор уже не может (объявление на паузе): чинит поддержка
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        campaign.setStatus(CampaignStatus.PAUSED);
+        Application application = rejectedByCustomer(campaign);
+        when(getterApplication.getActiveByVideoKey(application.getVideoKey())).thenReturn(Optional.empty());
+
+        ApplicationDTO result = service.updateStatus(application.getId(),
+                new ApplicationStatusUpdateRequestDTO(ApplicationStatus.APPROVED, null));
+
+        assertEquals("APPROVED", result.status());
+        assertNull(application.getRejectionReason());
+        assertEquals(manager, application.getModeratedBy());
+        verify(campaignAccrualService).recalculate(campaign);
+    }
+
+    @Test
+    void updateStatus_adminCannotRestoreVideoSubmittedAgain() {
+        // Тот же ролик креатор уже подал заново: вернуть старый отклик значило бы оплатить ролик дважды
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        Application application = rejectedByCustomer(campaign);
+        Application resubmitted = pending(campaign);
+        resubmitted.setId(UUID.randomUUID());
+        resubmitted.setPublicId("APP00002");
+        when(getterApplication.getActiveByVideoKey(application.getVideoKey())).thenReturn(Optional.of(resubmitted));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.updateStatus(application.getId(),
+                        new ApplicationStatusUpdateRequestDTO(ApplicationStatus.APPROVED, null)));
+
+        assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
+        assertTrue(error.getReason().contains("APP00002"));
+        assertEquals(ApplicationStatus.REJECTED, application.getStatus());
+        verify(saverApplication, never()).save(any());
+    }
+
+    @Test
+    void updateStatus_adminCannotRestoreOverVideoLimit() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        campaign.setMaxVideosPerCreator(1);
+        Application application = rejectedByCustomer(campaign);
+        when(getterApplication.getActiveByVideoKey(application.getVideoKey())).thenReturn(Optional.empty());
+        when(getterApplication.countActiveByCampaignIdAndCreatorId(campaign.getId(), creator.getId())).thenReturn(1L);
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.updateStatus(application.getId(),
+                        new ApplicationStatusUpdateRequestDTO(ApplicationStatus.APPROVED, null)));
+
+        assertEquals(HttpStatus.CONFLICT, error.getStatusCode());
         assertEquals(ApplicationStatus.REJECTED, application.getStatus());
         verify(saverApplication, never()).save(any());
     }
