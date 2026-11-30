@@ -170,7 +170,13 @@ public class StudioRenderWorker {
                 }
                 failed.add(jobs.save(job));
             }));
-            failed.forEach(job -> notifier.finished(job, null, notifier.progressOf(job)));
+            failed.forEach(job -> {
+                // Как у обычной ошибки: без «сохранять исходники» входы больше не нужны, а очистка их не найдёт
+                if (job.getInputsUntil() == null) {
+                    studio.releaseInputsIfUnused(job);
+                }
+                notifier.finished(job, null, notifier.progressOf(job));
+            });
         } catch (RuntimeException e) {
             log.warn("Видео-студия: не удалось проверить брошенные задачи: {}", e.getMessage());
         }
@@ -200,6 +206,7 @@ public class StudioRenderWorker {
 
     void process(StudioJob job) {
         UUID id = job.getId();
+        int attempt = job.getAttempts();
         Path folder = Paths.get(properties.getWorkDir(), id.toString());
         StudioSettings settings = studio.settingsOf(job);
         User user = users.findById(job.getUserId()).orElse(null);
@@ -244,12 +251,15 @@ public class StudioRenderWorker {
             if (abandoned) {
                 return;
             }
-            String key = StudioStorage.RESULTS + "/" + id + ".mp4";
+            // Ключ своей попытки: если задачу после ложного «брошена» собирает и другой экземпляр,
+            // проигравший удаляет только свой файл, а не результат победителя
+            String key = StudioStorage.RESULTS + "/" + id + "-" + attempt + ".mp4";
             storage.upload(result, key, "video/mp4");
             long size = Files.size(result);
             StudioJob done = tx.execute(s -> {
-                StudioJob fresh = jobs.findById(id).orElseThrow();
-                if (abandoned || fresh.getStatus() != StudioJobStatus.RUNNING) {
+                // Под блокировкой: отмена, начатая в этот же момент, дождётся коммита и увидит DONE
+                StudioJob fresh = jobs.lockById(id).orElseThrow();
+                if (abandoned || fresh.getStatus() != StudioJobStatus.RUNNING || fresh.getAttempts() != attempt) {
                     return null;
                 }
                 fresh.setStatus(StudioJobStatus.DONE);
@@ -275,10 +285,10 @@ public class StudioRenderWorker {
                 progress.cancelled(job.getFilename());
             }
         } catch (StudioException e) {
-            fail(id, settings, e.getMessage(), progress);
+            fail(id, attempt, settings, e.getMessage(), progress);
         } catch (Exception e) {
             log.error("Видео-студия: задача {} упала", id, e);
-            fail(id, settings, "Не удалось собрать видео. Попробуйте ещё раз или выберите другой исходник.", progress);
+            fail(id, attempt, settings, "Не удалось собрать видео. Попробуйте ещё раз или выберите другой исходник.", progress);
         } finally {
             current = null;
             currentProgress = null;
@@ -286,10 +296,11 @@ public class StudioRenderWorker {
         }
     }
 
-    private void fail(UUID id, StudioSettings settings, String message, StudioNotifier.Progress progress) {
+    private void fail(UUID id, int attempt, StudioSettings settings, String message, StudioNotifier.Progress progress) {
         StudioJob failed = tx.execute(s -> {
-            StudioJob fresh = jobs.findById(id).orElse(null);
-            if (abandoned || fresh == null || fresh.getStatus() != StudioJobStatus.RUNNING) {
+            StudioJob fresh = jobs.lockById(id).orElse(null);
+            // Задачу уже собирает другая попытка — её не валим
+            if (abandoned || fresh == null || fresh.getStatus() != StudioJobStatus.RUNNING || fresh.getAttempts() != attempt) {
                 return null;
             }
             fresh.setStatus(StudioJobStatus.FAILED);

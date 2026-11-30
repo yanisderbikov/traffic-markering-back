@@ -34,7 +34,9 @@ import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -70,11 +72,81 @@ class StudioBotTest {
                 + "\"from\":{\"id\":555,\"username\":\"anya\"}," + extra + "}}");
     }
 
+    private JsonNode callback(String data) throws Exception {
+        return json.readTree("{\"update_id\":3,\"callback_query\":{\"id\":\"cb\",\"data\":\"" + data + "\","
+                + "\"from\":{\"id\":555,\"username\":\"anya\"},\"message\":{\"message_id\":11,\"chat\":{\"id\":555}}}}");
+    }
+
     @Test
-    void startWithLinkCodeConfirmsLink() throws Exception {
-        when(studio.confirmTelegramLink("link_abc", 555L, "anya")).thenReturn(7L);
+    void startWithLinkCodeAsksBeforeLinking() throws Exception {
+        // Ссылку прислал посторонний: Telegram жертвы уже привязан к её учётке — без кнопки он не переезжает
+        User victim = User.builder().id(9L).role(Role.CREATOR).name("Аня").username("real.anya@example.com").build();
+        when(studio.previewTelegramLink("link_abc", 555L)).thenReturn(new StudioService.TelegramLinkPreview(user, victim, "@old_anya"));
+
         bot.handle(message("\"text\":\"/start link_abc\""));
+
+        verify(studio, never()).confirmTelegramLink(anyString(), anyLong(), any());
+        ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
+        ArgumentCaptor<Object> markup = ArgumentCaptor.forClass(Object.class);
+        verify(client).sendMessage(eq(555L), text.capture(), markup.capture(), isNull());
+        assertThat(text.getValue()).contains("Привязать этот Telegram", "an***@example.com",
+                "Сейчас этот Telegram привязан", "re***@example.com", "Telegram @old_anya — его заменит этот", "Это не я");
+        assertThat(markup.getValue().toString()).contains("lk:link_abc:ok", "lk:link_abc:no");
+    }
+
+    @Test
+    void linkButtonConfirmsLink() throws Exception {
+        when(studio.confirmTelegramLink("link_abc", 555L, "anya")).thenReturn(7L);
+
+        bot.handle(callback("lk:link_abc:ok"));
+
+        verify(studio, times(1)).confirmTelegramLink("link_abc", 555L, "anya");
+        verify(client).editMessage(eq(555L), eq(11L), contains("Telegram привязан к аккаунту"), any());
+    }
+
+    @Test
+    void notMeButtonLeavesAccountsAlone() throws Exception {
+        bot.handle(callback("lk:link_abc:no"));
+
+        verify(studio, never()).confirmTelegramLink(anyString(), anyLong(), any());
+        verify(client).editMessage(eq(555L), eq(11L), contains("Привязка отменена"), isNull());
+    }
+
+    @Test
+    void sameAccountRelinkNeedsNoQuestion() throws Exception {
+        when(studio.previewTelegramLink("link_abc", 555L)).thenReturn(new StudioService.TelegramLinkPreview(user, user, null));
+        when(studio.confirmTelegramLink("link_abc", 555L, "anya")).thenReturn(7L);
+
+        bot.handle(message("\"text\":\"/start link_abc\""));
+
+        verify(studio).confirmTelegramLink("link_abc", 555L, "anya");
         verify(client).sendMessage(eq(555L), contains("привязан"), any(), isNull());
+    }
+
+    @Test
+    void accountIsMasked() {
+        assertThat(StudioBot.maskedAccount(user)).isEqualTo(" (an***@example.com)");
+        assertThat(StudioBot.maskedAccount(User.builder().username("ab@x.ru").build())).isEqualTo(" (a***@x.ru)");
+        assertThat(StudioBot.maskedAccount(User.builder().username("tg:555").build())).isEqualTo(" (вход через Telegram)");
+        assertThat(("lk:link_" + "0".repeat(32) + ":ok").length()).isLessThanOrEqualTo(64);
+    }
+
+    @Test
+    void doubleTapOnModeImportsVideoOnce() throws Exception {
+        when(profiles.findByTelegramId(555L)).thenReturn(Optional.of(StudioProfile.builder().userId(7L).telegramId(555L).build()));
+        java.util.UUID draftId = java.util.UUID.randomUUID();
+        when(drafts.findById(draftId)).thenReturn(Optional.of(StudioChatDraft.builder().id(draftId).userId(7L).chatId(555L)
+                .messageId(10L).fileId("F1").filename("clip.mp4").createdAt(java.time.Instant.now()).build()));
+        when(drafts.consume(eq(draftId), eq(7L), any())).thenReturn(1, 0);
+        when(studio.remaining(user)).thenReturn(5);
+        when(studio.enqueue(any(), any(), any(), any(), any(), any(), any()))
+                .thenThrow(new ru.trafficmarkering.service.studio.StudioException("Дневной лимит исчерпан."));
+
+        bot.handle(callback("d:" + draftId + ":q:small"));
+        bot.handle(callback("d:" + draftId + ":q:small"));
+
+        verify(client, times(1)).download(eq("F1"), any(), anyLong());
+        verify(client).answerCallback("cb", "Это видео уже обрабатывается");
     }
 
     @Test

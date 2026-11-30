@@ -10,12 +10,17 @@ import software.amazon.awssdk.services.s3.model.DeleteObjectRequest;
 import software.amazon.awssdk.services.s3.model.GetObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectRequest;
 import software.amazon.awssdk.services.s3.model.HeadObjectResponse;
+import software.amazon.awssdk.services.s3.model.ListObjectsV2Request;
 import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 import software.amazon.awssdk.services.s3.model.PutObjectRequest;
 import software.amazon.awssdk.services.s3.model.S3Exception;
+import software.amazon.awssdk.services.s3.model.S3Object;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 
 /** Файлы студии в общем бакете: загрузки, ассеты и готовые ролики. */
@@ -77,6 +82,21 @@ public class StudioStorage {
         } catch (RuntimeException e) {
             log.warn("Не удалось удалить {} из хранилища: {}", key, e.getMessage());
         }
+    }
+
+    /** Ключи под префиксом, записанные раньше before; не больше limit за вызов */
+    public List<String> listOlderThan(String prefix, Instant before, int limit) {
+        List<String> keys = new ArrayList<>();
+        ListObjectsV2Request request = ListObjectsV2Request.builder().bucket(bucket).prefix(prefix + "/").build();
+        for (S3Object object : s3.listObjectsV2Paginator(request).contents()) {
+            if (object.lastModified() != null && object.lastModified().isBefore(before)) {
+                keys.add(object.key());
+                if (keys.size() >= limit) {
+                    break;
+                }
+            }
+        }
+        return keys;
     }
 
     /** Ключ, выданный этому пользователю под загрузку */

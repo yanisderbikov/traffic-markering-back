@@ -1,7 +1,9 @@
 package ru.trafficmarkering.repository;
 
+import jakarta.persistence.LockModeType;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -22,6 +24,11 @@ public interface StudioJobRepository extends JpaRepository<StudioJob, UUID> {
                                                                 Pageable pageable);
 
     Optional<StudioJob> findByIdAndUserId(UUID id, Long userId);
+
+    /** Задача под блокировкой строки: отмена и завершение рендера ждут друг друга и не перетирают статус */
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT j FROM StudioJob j WHERE j.id = :id")
+    Optional<StudioJob> lockById(@Param("id") UUID id);
 
     List<StudioJob> findByBatchIdOrderByCreatedAt(UUID batchId);
 
@@ -83,9 +90,21 @@ public interface StudioJobRepository extends JpaRepository<StudioJob, UUID> {
             + "ru.trafficmarkering.model.studio.StudioJobStatus.RUNNING)")
     List<StudioJob> findWithExpiredInputs(@Param("now") Instant now);
 
-    @Query("SELECT count(j) FROM StudioJob j WHERE j.sourceKey = :key AND j.id <> :id AND j.status IN "
-            + "(ru.trafficmarkering.model.studio.StudioJobStatus.QUEUED, ru.trafficmarkering.model.studio.StudioJobStatus.RUNNING)")
-    long countOtherActiveWithSource(@Param("key") String key, @Param("id") UUID id);
+    /**
+     * Сколько задач ещё держат входной файл: она в работе или ей обещан повтор (inputsUntil впереди).
+     * Файлы общие у пакета 9:16 + 1:1 и у цепочки повторов.
+     */
+    @Query("SELECT count(j) FROM StudioJob j WHERE (j.sourceKey = :key OR j.bannerKey = :key OR j.backgroundKey = :key) "
+            + "AND (j.status IN (ru.trafficmarkering.model.studio.StudioJobStatus.QUEUED, "
+            + "ru.trafficmarkering.model.studio.StudioJobStatus.RUNNING) OR j.inputsUntil > :now)")
+    long countHolding(@Param("key") String key, @Param("now") Instant now);
+
+    /** То же, без самой освобождаемой задачи */
+    @Query("SELECT count(j) FROM StudioJob j WHERE j.id <> :id "
+            + "AND (j.sourceKey = :key OR j.bannerKey = :key OR j.backgroundKey = :key) "
+            + "AND (j.status IN (ru.trafficmarkering.model.studio.StudioJobStatus.QUEUED, "
+            + "ru.trafficmarkering.model.studio.StudioJobStatus.RUNNING) OR j.inputsUntil > :now)")
+    long countOtherHolding(@Param("key") String key, @Param("id") UUID id, @Param("now") Instant now);
 
     @Modifying
     @Query("DELETE FROM StudioJob j WHERE j.createdAt < :before AND j.status NOT IN "

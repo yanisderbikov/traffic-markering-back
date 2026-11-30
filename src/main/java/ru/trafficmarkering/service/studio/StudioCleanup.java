@@ -20,6 +20,15 @@ import java.time.Instant;
 @RequiredArgsConstructor
 public class StudioCleanup {
 
+    /**
+     * Временная загрузка старше этого, которую не держит ни одна задача, — мусор: вкладку закрыли после загрузки,
+     * постановка упала. С большим запасом над жизнью ссылки на загрузку (30 мин); задачи в очереди и обещанный повтор
+     * держат свои файлы сами.
+     */
+    static final Duration ORPHAN_UPLOAD_AFTER = Duration.ofDays(3);
+    /** Сколько ключей проверяем за проход — остальные на следующем */
+    static final int ORPHAN_SWEEP_LIMIT = 500;
+
     private final StudioJobRepository jobs;
     private final StudioChatDraftRepository drafts;
     private final StudioService studio;
@@ -54,6 +63,25 @@ public class StudioCleanup {
             }
         } catch (RuntimeException e) {
             log.error("Видео-студия: сбой очистки", e);
+        }
+        sweepUploads(now);
+    }
+
+    /** Подстраховка: студия чистит загрузки сама, но то, что не стало задачей, иначе живёт в бакете вечно */
+    void sweepUploads(Instant now) {
+        try {
+            int removed = 0;
+            for (String key : storage.listOlderThan(StudioStorage.UPLOADS, now.minus(ORPHAN_UPLOAD_AFTER), ORPHAN_SWEEP_LIMIT)) {
+                if (jobs.countHolding(key, now) == 0) {
+                    storage.delete(key);
+                    removed++;
+                }
+            }
+            if (removed > 0) {
+                log.info("Видео-студия: удалено {} забытых загрузок", removed);
+            }
+        } catch (RuntimeException e) {
+            log.warn("Видео-студия: не удалось убрать забытые загрузки: {}", e.getMessage());
         }
     }
 }

@@ -60,6 +60,8 @@ public class StudioBot {
 
     /** Быстрые режимы для видео из чата — как в исходном боте */
     static final Map<String, QuickMode> QUICK_MODES = quickModes();
+    /** Кнопки подтверждения привязки: «lk:&lt;код&gt;:ok|no» — 43 байта, в лимит callback_data 64 */
+    static final String LINK_CALLBACK = "lk:";
     private static final Duration DRAFT_TTL = Duration.ofMinutes(30);
     private static final Map<String, String> STATUS = Map.of(
             "QUEUED", "В очереди", "RUNNING", "Обработка", "DONE", "Готово",
@@ -238,22 +240,89 @@ public class StudioBot {
         }
     }
 
+    /**
+     * /start link_… — ссылку «Привязать Telegram» могли переслать, поэтому сначала показываем, к чьей учётке она ведёт
+     * и от какой Telegram отвяжется; привязка — только по кнопке «Привязать».
+     */
     private void link(long chatId, long telegramId, String tgUsername, String code) {
         try {
-            Long userId = studio.confirmTelegramLink(code, telegramId, tgUsername);
-            User user = users.findById(userId).orElseThrow();
-            if (StudioService.allowed(user)) {
-                reply(chatId, "Готово! Telegram привязан к аккаунту <b>" + escape(user.getName()) + "</b>.\n\n"
-                        + "Пришлите видео до " + properties.telegramIncomingLabel() + " — бот смонтирует его. Ролики и шаблоны общие с сайтом.",
-                        keyboard(List.of(List.of(appButton("🎬 Видео-студия", studioUrl)))));
-            } else {
-                reply(chatId, "Готово! Telegram привязан к аккаунту <b>" + escape(user.getName()) + "</b>.\n\n"
-                        + "Сюда будут приходить уведомления о роликах по вашим кампаниям.",
-                        keyboard(List.of(List.of(appButton("📱 Открыть Offer", appUrl)))));
+            StudioService.TelegramLinkPreview preview = studio.previewTelegramLink(code, telegramId);
+            if (preview.alreadyLinked()) {
+                // Telegram уже у этой учётки — переспрашивать не о чем
+                linked(chatId, null, studio.confirmTelegramLink(code, telegramId, tgUsername));
+                return;
             }
+            StringBuilder text = new StringBuilder("🔗 <b>Привязать этот Telegram к аккаунту Offer?</b>\n\n")
+                    .append("Аккаунт: <b>").append(escape(preview.target().getName())).append("</b>")
+                    .append(maskedAccount(preview.target()));
+            if (preview.replaced() != null) {
+                text.append("\nСейчас к нему привязан ")
+                        .append(preview.replaced().isEmpty() ? "другой Telegram" : "Telegram " + escape(preview.replaced()))
+                        .append(" — его заменит этот.");
+            }
+            if (preview.current() != null) {
+                text.append("\n\n⚠️ Сейчас этот Telegram привязан к аккаунту <b>").append(escape(preview.current().getName()))
+                        .append("</b>").append(maskedAccount(preview.current()))
+                        .append(". Оттуда он будет отвязан: вход через Telegram и уведомления перейдут в аккаунт выше.");
+            }
+            text.append("\n\nЕсли вы не нажимали «Привязать Telegram» на сайте или ссылку прислал кто-то другой — нажмите «Это не я».");
+            reply(chatId, text.toString(), keyboard(List.of(List.of(
+                    button("✅ Привязать", LINK_CALLBACK + code + ":ok"),
+                    button("Это не я", LINK_CALLBACK + code + ":no")))));
         } catch (StudioException e) {
             reply(chatId, escape(e.getMessage()), keyboard(List.of(List.of(appButton("📱 Открыть Offer", appUrl)))));
         }
+    }
+
+    /** Кнопки под вопросом о привязке; от непривязанного Telegram тоже — он как раз привязывается */
+    private void onLinkChoice(JsonNode from, long chatId, Long messageId, String callbackId, String data) {
+        String[] parts = data.split(":");
+        if (parts.length != 3 || !parts[1].startsWith("link_")) {
+            client.answerCallback(callbackId, "Кнопка устарела");
+            return;
+        }
+        if (!"ok".equals(parts[2])) {
+            client.answerCallback(callbackId, null);
+            show(chatId, messageId, "Привязка отменена — аккаунты не изменились. "
+                    + "Если ссылку прислал кто-то другой, ничего делать не нужно.", null);
+            return;
+        }
+        try {
+            Long userId = studio.confirmTelegramLink(parts[1], from.path("id").asLong(), from.path("username").asText(null));
+            client.answerCallback(callbackId, "Telegram привязан");
+            linked(chatId, messageId, userId);
+        } catch (StudioException e) {
+            // Всплывашкой, а не правкой: повторное нажатие после успеха не должно затереть «Готово»
+            client.answerCallback(callbackId, label(e.getMessage(), 190));
+        }
+    }
+
+    private void linked(long chatId, Long messageId, Long userId) {
+        User user = users.findById(userId).orElseThrow();
+        if (StudioService.allowed(user)) {
+            show(chatId, messageId, "Готово! Telegram привязан к аккаунту <b>" + escape(user.getName()) + "</b>.\n\n"
+                    + "Пришлите видео до " + properties.telegramIncomingLabel() + " — бот смонтирует его. Ролики и шаблоны общие с сайтом.",
+                    keyboard(List.of(List.of(appButton("🎬 Видео-студия", studioUrl)))));
+        } else {
+            show(chatId, messageId, "Готово! Telegram привязан к аккаунту <b>" + escape(user.getName()) + "</b>.\n\n"
+                    + "Сюда будут приходить уведомления о роликах по вашим кампаниям.",
+                    keyboard(List.of(List.of(appButton("📱 Открыть Offer", appUrl)))));
+        }
+    }
+
+    /** « (an***@mail.ru)» — почту целиком не показываем: ссылку могли переслать постороннему */
+    static String maskedAccount(User user) {
+        if (TelegramIdentity.telegramOnly(user) || user.getUsername() == null) {
+            return " (вход через Telegram)";
+        }
+        String login = user.getUsername();
+        int at = login.indexOf('@');
+        if (at < 0) {
+            return " (" + escape(login.substring(0, Math.min(2, login.length()))) + "***)";
+        }
+        String name = login.substring(0, at);
+        int shown = Math.min(name.length() <= 2 ? 1 : 2, name.length());
+        return " (" + escape(name.substring(0, shown) + "***" + login.substring(at)) + ")";
     }
 
     private static String accountText(User owner) {
@@ -608,6 +677,10 @@ public class StudioBot {
         if (authBot.onCallback(callbackId, data, callback.path("from"), chatId, messageId)) {
             return;
         }
+        if (data.startsWith(LINK_CALLBACK)) {
+            onLinkChoice(callback.path("from"), chatId, messageId, callbackId, data);
+            return;
+        }
         Optional<User> user = userOf(telegramId);
         if (user.isEmpty()) {
             client.answerCallback(callbackId, "Сначала войдите: отправьте /login");
@@ -695,6 +768,11 @@ public class StudioBot {
             client.answerCallback(callbackId, "Шаблон не найден");
             return;
         }
+        // Двойное нажатие приходит двумя апдейтами в разные потоки: задачу ставит только тот, кто забрал черновик
+        if (drafts.consume(draft.getId(), owner.getId(), Instant.now().minus(DRAFT_TTL)) == 0) {
+            client.answerCallback(callbackId, "Это видео уже обрабатывается");
+            return;
+        }
         client.answerCallback(callbackId, "Загружаю видео…");
         if (messageId != null) {
             String chosen = template != null ? "шаблон «" + escape(template.getName()) + "»" : QUICK_MODES.get(parts[3]).label();
@@ -711,6 +789,19 @@ public class StudioBot {
 
     private void reply(long chatId, String html, Object markup) {
         reply(chatId, html, markup, null);
+    }
+
+    /** Правит сообщение с кнопками, а если его нет — шлёт новое */
+    private void show(long chatId, Long messageId, String html, Object markup) {
+        if (messageId == null) {
+            reply(chatId, html, markup);
+            return;
+        }
+        try {
+            client.editMessage(chatId, messageId, html, markup);
+        } catch (TelegramClient.TelegramException e) {
+            log.warn("Видео-студия: сообщение в чате {} не обновлено: {}", chatId, e.getMessage());
+        }
     }
 
     private void reply(long chatId, String html, Object markup, Long replyTo) {
