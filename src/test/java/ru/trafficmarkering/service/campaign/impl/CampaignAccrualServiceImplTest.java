@@ -312,6 +312,112 @@ class CampaignAccrualServiceImplTest {
         assertEquals(1_200_00L, campaign.getSpentKopecks().longValue());
     }
 
+    @Test
+    void recalculate_keepsCreditedWhenPaidVideoRejected() {
+        // Заказчик отклонил ролик, по которому креатору уже зачислено 10 000 ₽: деньги у креатора остаются,
+        // поэтому бюджет они занимают по-прежнему — следующему в очереди и обратно заказчику их не отдать
+        Campaign campaign = campaign(350_00, 10_000_00);
+        Application paid = application(ApplicationStatus.REJECTED, 30_000, 10_000_00);
+        paid.setCreditedKopecks(10_000_00L);
+        Application next = application(ApplicationStatus.APPROVED, 30_000, 0);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId())).thenReturn(List.of(paid, next));
+
+        service.recalculate(campaign);
+
+        assertEquals(10_000_00L, paid.getAccruedKopecks().longValue());
+        assertEquals(0L, next.getAccruedKopecks().longValue());
+        assertEquals(10_000_00L, campaign.getSpentKopecks().longValue());
+        verify(saverApplication, never()).save(paid);
+    }
+
+    @Test
+    void recalculate_earlierApplicationDoesNotDisplaceCreditedOne() {
+        // A взял оффер раньше, но одобрен позже B, которому уже зачислено 6 000 ₽: A достаётся только остаток
+        Campaign campaign = campaign(100_00, 10_000_00);
+        Application earlier = application(ApplicationStatus.APPROVED, 80_000, 0);
+        Application credited = application(ApplicationStatus.APPROVED, 60_000, 6_000_00);
+        credited.setCreditedKopecks(6_000_00L);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId()))
+                .thenReturn(List.of(earlier, credited));
+
+        service.recalculate(campaign);
+
+        assertEquals(4_000_00L, earlier.getAccruedKopecks().longValue());
+        assertEquals(6_000_00L, credited.getAccruedKopecks().longValue());
+        assertEquals(10_000_00L, campaign.getSpentKopecks().longValue());
+    }
+
+    @Test
+    void recalculate_keepsCreditedOfFraudFoundAfterPayout() {
+        // Накрутку нашли после зачисления: незачисленная часть гасится, зачисленная остаётся в бюджете
+        Campaign campaign = campaign(350_00, 10_000_00);
+        Application fraud = application(ApplicationStatus.APPROVED, 20_000, 7_000_00);
+        fraud.setCreditedKopecks(5_000_00L);
+        fraud.setFraudStatus(FraudStatus.FRAUD);
+        Application honest = application(ApplicationStatus.APPROVED, 20_000, 3_000_00);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId())).thenReturn(List.of(fraud, honest));
+
+        service.recalculate(campaign);
+
+        assertEquals(5_000_00L, fraud.getAccruedKopecks().longValue());
+        assertEquals(5_000_00L, honest.getAccruedKopecks().longValue());
+        assertEquals(10_000_00L, campaign.getSpentKopecks().longValue());
+    }
+
+    @Test
+    void recalculate_trustDowngradeDoesNotCutBelowCredited() {
+        // Проверенный креатор получил страйк и потолок просмотров: уже зачисленное потолок не срезает
+        fraudProperties.setNewCreatorMaxPayableViews(50_000L);
+        when(creatorTrustService.levelsOf(any())).thenReturn(Map.of(creator.getId(), TrustLevel.RESTRICTED));
+        Campaign campaign = campaign(100_00, 100_000_00);
+        Application viral = application(ApplicationStatus.APPROVED, 1_000_000, 100_000_00);
+        viral.setCreditedKopecks(100_000_00L);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId())).thenReturn(List.of(viral));
+
+        service.recalculate(campaign);
+
+        assertEquals(100_000_00L, viral.getAccruedKopecks().longValue());
+        assertEquals(100_000_00L, campaign.getSpentKopecks().longValue());
+    }
+
+    @Test
+    void recalculate_survivesCreditedAboveBudget() {
+        // Наследие прода: зачислено больше бюджета. Пересчёт не падает, остальным не достаётся ничего
+        Campaign campaign = campaign(100_00, 5_000_00);
+        Application overpaid = application(ApplicationStatus.APPROVED, 120_000, 5_000_00);
+        overpaid.setCreditedKopecks(10_000_00L);
+        Application next = application(ApplicationStatus.APPROVED, 10_000, 0);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId())).thenReturn(List.of(overpaid, next));
+
+        service.recalculate(campaign);
+
+        assertEquals(10_000_00L, overpaid.getAccruedKopecks().longValue());
+        assertEquals(0L, next.getAccruedKopecks().longValue());
+        assertEquals(10_000_00L, campaign.getSpentKopecks().longValue());
+        assertEquals(0L, campaign.remainingKopecks());
+    }
+
+    @Test
+    void recalculate_snapshotWorkCreditedEarlierKeepsItsShare() {
+        // «Ссылка и промокод»: X взял оффер раньше, но подал позже Y, которому уже зачислено всё — X получает 0
+        Campaign campaign = snapshotCampaign(1_000_00);
+        Application taken = snapshotWork(ApplicationStatus.APPROVED, 10_000);
+        Application paid = snapshotWork(ApplicationStatus.APPROVED, 10_000);
+        for (Application work : List.of(taken, paid)) {
+            work.link().setState(PlacementState.EARNED);
+            work.promo().setState(PlacementState.EARNED);
+        }
+        paid.setAccruedKopecks(1_000_00L);
+        paid.setCreditedKopecks(1_000_00L);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId())).thenReturn(List.of(taken, paid));
+
+        service.recalculate(campaign);
+
+        assertEquals(0L, taken.getAccruedKopecks().longValue());
+        assertEquals(1_000_00L, paid.getAccruedKopecks().longValue());
+        assertEquals(1_000_00L, campaign.getSpentKopecks().longValue());
+    }
+
     private Campaign snapshotCampaign(long budgetKopecks) {
         Campaign campaign = campaign(50_00, budgetKopecks);
         campaign.setPaymentModel(PaymentModel.SNAPSHOT);
