@@ -23,10 +23,12 @@ class ScrapeVideoOwnershipImpl implements SocialVideoOwnership {
     private final SocialIntegration socialIntegration;
     private final ScrapeCreatorsApi scrapeCreatorsApi;
     private final GetterSocialAccount getterSocialAccount;
+    private final OAuthVideoOwnership oAuthVideoOwnership;
 
     @Override
     public void requireOwnedBy(User creator, Platform platform, String videoUrl) {
         if (!socialIntegration.scrape()) {
+            oAuthVideoOwnership.requireOwnedBy(creator, platform, videoUrl);
             return;
         }
         if (!scrapeCreatorsApi.isConfigured()) {

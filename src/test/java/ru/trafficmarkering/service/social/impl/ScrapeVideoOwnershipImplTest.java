@@ -32,10 +32,11 @@ class ScrapeVideoOwnershipImplTest {
 
     private final ScrapeCreatorsApi api = mock(ScrapeCreatorsApi.class);
     private final GetterSocialAccount getterSocialAccount = mock(GetterSocialAccount.class);
+    private final OAuthVideoOwnership oAuthVideoOwnership = mock(OAuthVideoOwnership.class);
     private final User creator = User.builder().id(2L).role(Role.CREATOR).build();
 
     private ScrapeVideoOwnershipImpl ownership(boolean scrape) {
-        return new ScrapeVideoOwnershipImpl(new SocialIntegration(scrape), api, getterSocialAccount);
+        return new ScrapeVideoOwnershipImpl(new SocialIntegration(scrape), api, getterSocialAccount, oAuthVideoOwnership);
     }
 
     @BeforeEach
@@ -92,9 +93,20 @@ class ScrapeVideoOwnershipImplTest {
     }
 
     @Test
-    void oauthModeSkipsCheck() {
+    void oauthModeChecksThroughPlatformApiInsteadOfScrapeCreators() {
         ownership(false).requireOwnedBy(creator, Platform.INSTAGRAM, URL);
 
         verify(api, never()).video(any(), any());
+        verify(oAuthVideoOwnership).requireOwnedBy(creator, Platform.INSTAGRAM, URL);
+    }
+
+    @Test
+    void scrapeModeDoesNotUseOAuthCheck() {
+        when(api.video(Platform.INSTAGRAM, URL))
+                .thenReturn(new ScrapeVideo("111", "first", 10L, null, null, null, null, null));
+
+        ownership(true).requireOwnedBy(creator, Platform.INSTAGRAM, URL);
+
+        verify(oAuthVideoOwnership, never()).requireOwnedBy(any(), any(), any());
     }
 }

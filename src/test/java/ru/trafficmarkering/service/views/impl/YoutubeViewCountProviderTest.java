@@ -42,6 +42,7 @@ class YoutubeViewCountProviderTest {
     private static final String ANALYTICS_API = "https://youtubeanalytics.googleapis.com/v2/reports";
     private static final String DATA_SCOPE = "https://www.googleapis.com/auth/youtube.readonly";
     private static final String TOKEN = "creator-oauth-token";
+    private static final String OWN_CHANNEL = "UC_own_channel";
 
     private final JsonHttpClient httpClient = mock(JsonHttpClient.class);
     private final SocialTokenService socialTokenService = mock(SocialTokenService.class);
@@ -53,15 +54,13 @@ class YoutubeViewCountProviderTest {
     @BeforeEach
     void setUp() {
         ReflectionTestUtils.setField(provider, "apiKey", "data-api-key");
-        Map<String, Object> dataApiResponse = Map.of("items", List.of(
-                Map.of("id", VIDEO_ID,
-                        "statistics", Map.of("viewCount", "1000", "likeCount", "80", "commentCount", "5"),
-                        "snippet", Map.of("publishedAt", "2026-09-01T10:00:00Z"))));
-        when(httpClient.getJson(startsWith(DATA_API), isNull(), eq("YouTube"))).thenReturn(dataApiResponse);
+        dataApiReturns(dataItem(VIDEO_ID, OWN_CHANNEL, "1000"));
+        when(getterSocialAccount.getAllActiveByUserIdAndPlatform(CREATOR_ID, Platform.YOUTUBE_SHORTS))
+                .thenReturn(List.of(account(DATA_SCOPE)));
     }
 
     @Test
-    void fetchViews_withoutLinkedAccount_returnsTotalWithUnknownGeography() {
+    void fetchViews_withoutAnalyticsAccount_returnsTotalWithUnknownGeography() {
         when(getterSocialAccount.getActiveByUserIdAndPlatform(CREATOR_ID, Platform.YOUTUBE_SHORTS))
                 .thenReturn(Optional.empty());
 
@@ -75,6 +74,30 @@ class YoutubeViewCountProviderTest {
         assertEquals(Instant.parse("2026-09-01T10:00:00Z"), count.metrics().publishedAt());
         verify(httpClient, times(1)).getJson(any(), any(), any());
         verify(socialTokenService, never()).accessToken(any(), any());
+    }
+
+    /** Ключ приложения отдаёт статистику любого публичного ролика: без привязанного канала считать нечего. */
+    @Test
+    void fetchViews_withoutLinkedChannel_returnsNothing() {
+        when(getterSocialAccount.getAllActiveByUserIdAndPlatform(CREATOR_ID, Platform.YOUTUBE_SHORTS))
+                .thenReturn(List.of());
+
+        Map<String, ViewCount> result = provider.fetchViews(CREATOR_ID, List.of(VIDEO_URL));
+
+        assertTrue(result.isEmpty());
+        verify(httpClient, never()).getJson(any(), any(), any());
+    }
+
+    @Test
+    void fetchViews_videoFromSomeoneElsesChannel_isNotCounted() {
+        String foreignId = "foreign1234";
+        String foreignUrl = "https://www.youtube.com/shorts/" + foreignId;
+        dataApiReturns(dataItem(VIDEO_ID, OWN_CHANNEL, "1000"), dataItem(foreignId, "UC_viral_channel", "2000000"));
+
+        Map<String, ViewCount> result = provider.fetchViews(CREATOR_ID, List.of(VIDEO_URL, foreignUrl));
+
+        assertEquals(1000L, result.get(VIDEO_URL).total());
+        assertFalse(result.containsKey(foreignUrl));
     }
 
     @Test
@@ -173,8 +196,9 @@ class YoutubeViewCountProviderTest {
         assertFalse(count.geographyKnown());
     }
 
+    /** Analytics отстаёт от Data API: пустой отчёт по свежему ролику — география неизвестна, а не ноль. */
     @Test
-    void fetchViews_whenAnalyticsHasNoRows_reportsKnownEmptyGeography() {
+    void fetchViews_whenAnalyticsHasNoRows_leavesGeographyUnknown() {
         linkAccountWithAnalytics();
         Map<String, Object> analyticsResponse = Map.of(
                 "columnHeaders", List.of(Map.of("name", "country"), Map.of("name", "views")));
@@ -185,8 +209,24 @@ class YoutubeViewCountProviderTest {
 
         ViewCount count = result.get(VIDEO_URL);
         assertEquals(1000L, count.total());
-        assertTrue(count.geographyKnown());
-        assertTrue(count.byCountry().isEmpty());
+        assertFalse(count.geographyKnown());
+    }
+
+    /** В отчёте за первый день 8 000 досмотров из 12 000, а счётчик уже 40 000: доля 66 %, а не 20 %. */
+    @Test
+    void fetchViews_scalesEngagedViewsToLiveCounter() {
+        dataApiReturns(dataItem(VIDEO_ID, OWN_CHANNEL, "40000"));
+        linkAccountWithAnalytics();
+        when(httpClient.getJson(contains("dimensions="), eq(TOKEN), eq("YouTube"))).thenReturn(Map.of());
+        when(httpClient.getJson(contains("engagedViews"), eq(TOKEN), eq("YouTube")))
+                .thenReturn(Map.of(
+                        "columnHeaders", List.of(Map.of("name", "views"), Map.of("name", "engagedViews")),
+                        "rows", List.of(List.of(12_000, 8_000))));
+
+        ViewCount count = provider.fetchViews(CREATOR_ID, List.of(VIDEO_URL)).get(VIDEO_URL);
+
+        assertEquals(40_000L, count.total());
+        assertEquals(26_667L, count.metrics().engagedViews());
     }
 
     private void linkAccountWithAnalytics() {
@@ -196,9 +236,21 @@ class YoutubeViewCountProviderTest {
                 .thenReturn(Optional.of(TOKEN));
     }
 
+    private void dataApiReturns(Map<?, ?>... items) {
+        when(httpClient.getJson(startsWith(DATA_API), isNull(), eq("YouTube")))
+                .thenReturn(Map.of("items", List.of(items)));
+    }
+
+    private static Map<String, Object> dataItem(String videoId, String channelId, String views) {
+        return Map.of("id", videoId,
+                "statistics", Map.of("viewCount", views, "likeCount", "80", "commentCount", "5"),
+                "snippet", Map.of("publishedAt", "2026-09-01T10:00:00Z", "channelId", channelId));
+    }
+
     private static SocialAccount account(String scopes) {
         return SocialAccount.builder()
                 .platform(Platform.YOUTUBE_SHORTS)
+                .externalId(OWN_CHANNEL)
                 .scopes(scopes)
                 .build();
     }
