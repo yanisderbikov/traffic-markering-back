@@ -8,38 +8,41 @@ import org.springframework.stereotype.Component;
 import ru.trafficmarkering.dto.notify.BroadcastPayload;
 import ru.trafficmarkering.dto.notify.NotificationPayload;
 import ru.trafficmarkering.model.task.Task;
-import ru.trafficmarkering.model.task.TaskStatus;
 import ru.trafficmarkering.model.task.TaskType;
 import ru.trafficmarkering.repository.BroadcastRepository;
-import ru.trafficmarkering.repository.GetterTaskByStatus;
-import ru.trafficmarkering.repository.SaverTask;
+import ru.trafficmarkering.service.email.EmailSendException;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient;
+import ru.trafficmarkering.service.task.TaskQueue;
+
+import java.time.Duration;
+import java.util.Optional;
 
 /**
  * Фоновая отправка уведомлений и рассылок. Чаще и крупнее, чем общие таски:
  * «вашу заявку одобрили» должно прийти за секунды, а рассылка на тысячи человек — за минуты.
  * Telegram пускает ~30 сообщений в секунду — пачка по умолчанию 25 раз в 2 секунды с запасом укладывается.
+ * Сбой сети или 5xx у Telegram и почты — сообщение уйдёт повторно через паузу; счётчики рассылки
+ * меняются только на окончательном исходе.
  */
 @Slf4j
 @Component
 public class NotificationTaskRunner {
 
-    private static final int MAX_COMMENT = 1000;
+    /** Упёрлись в лимит Telegram: сколько ждать, прежде чем снова отправлять это сообщение */
+    static final Duration RATE_LIMIT_PAUSE = Duration.ofSeconds(5);
 
-    private final GetterTaskByStatus taskQueue;
-    private final SaverTask taskSaver;
+    private final TaskQueue queue;
     private final ObjectMapper json;
     private final NotificationSender sender;
     private final BroadcastService broadcastService;
     private final BroadcastRepository broadcasts;
     private final int batchSize;
 
-    public NotificationTaskRunner(GetterTaskByStatus taskQueue, SaverTask taskSaver, ObjectMapper json,
+    public NotificationTaskRunner(TaskQueue queue, ObjectMapper json,
                                   NotificationSender sender, BroadcastService broadcastService,
                                   BroadcastRepository broadcasts,
                                   @Value("${notifications.batch-size:25}") int batchSize) {
-        this.taskQueue = taskQueue;
-        this.taskSaver = taskSaver;
+        this.queue = queue;
         this.json = json;
         this.sender = sender;
         this.broadcastService = broadcastService;
@@ -50,11 +53,15 @@ public class NotificationTaskRunner {
     @Scheduled(fixedDelayString = "${notifications.delay-ms:2000}", initialDelayString = "${notifications.initial-delay-ms:15000}")
     public void run() {
         try {
-            for (Task task : taskQueue.getByTaskTypeAndStatus(TaskType.BROADCAST, TaskStatus.NEW, 1)) {
-                expand(task);
-            }
-            for (Task task : taskQueue.getByTaskTypeAndStatus(TaskType.NOTIFICATION, TaskStatus.NEW, batchSize)) {
-                send(task);
+            queue.releaseAbandoned(TaskType.BROADCAST);
+            queue.releaseAbandoned(TaskType.NOTIFICATION);
+            queue.claim(TaskType.BROADCAST).ifPresent(this::expand);
+            // По одной: каждая закреплена за этим экземпляром только на время своей отправки
+            for (int i = 0; i < batchSize; i++) {
+                Optional<Task> task = queue.claim(TaskType.NOTIFICATION);
+                if (task.isEmpty() || !send(task.get())) {
+                    break;
+                }
             }
         } catch (RuntimeException e) {
             log.error("Уведомления: сбой очереди", e);
@@ -65,54 +72,66 @@ public class NotificationTaskRunner {
         try {
             BroadcastPayload payload = json.readValue(task.getPayload(), BroadcastPayload.class);
             broadcastService.expand(payload.getBroadcastId());
-            finish(task, TaskStatus.DONE, null);
+            queue.done(task);
         } catch (Exception e) {
             log.error("Рассылка: не удалось разложить таску {}", task.getId(), e);
-            finish(task, TaskStatus.FAILED, e.getMessage());
+            queue.fail(task, e.getMessage());
         }
     }
 
-    void send(Task task) {
+    /** false — упёрлись в лимит Telegram, остаток пачки подождёт следующего прохода */
+    boolean send(Task task) {
         NotificationPayload payload;
         try {
             payload = json.readValue(task.getPayload(), NotificationPayload.class);
         } catch (Exception e) {
-            finish(task, TaskStatus.FAILED, "Некорректная таска: " + e.getMessage());
-            return;
+            queue.fail(task, "Некорректная таска: " + e.getMessage());
+            return true;
         }
-        boolean ok;
-        String error = null;
         try {
             sender.send(payload);
-            ok = true;
         } catch (TelegramClient.TelegramException e) {
             if (e.getCode() == 429) {
-                // Упёрлись в лимит Telegram — таска остаётся в очереди и уйдёт следующим проходом
-                finish(task, TaskStatus.NEW, null);
-                return;
+                queue.postpone(task, RATE_LIMIT_PAUSE);
+                return false;
             }
-            ok = false;
             // 403 — человек заблокировал бота: повторять бессмысленно
-            error = e.getCode() == 403 ? "Бот заблокирован пользователем" : e.getMessage();
+            undelivered(task, payload, e.getCode() == 403 ? "Бот заблокирован пользователем" : e.getMessage(), temporary(e));
+            return true;
         } catch (Exception e) {
-            ok = false;
-            error = e.getMessage();
+            undelivered(task, payload, e.getMessage(), temporary(e));
+            return true;
         }
-        finish(task, ok ? TaskStatus.DONE : TaskStatus.FAILED, error);
-        if (payload.getBroadcastId() != null) {
-            broadcasts.addResults(payload.getBroadcastId(), ok ? 1 : 0, ok ? 0 : 1);
-            broadcasts.finishIfComplete(payload.getBroadcastId());
-        }
-        if (!ok) {
-            log.info("Уведомление {} не доставлено: {}", task.getId(), error);
-        }
+        queue.done(task);
+        count(payload, true);
+        return true;
     }
 
-    private void finish(Task task, TaskStatus status, String comment) {
-        task.setStatus(status);
-        if (comment != null) {
-            task.setComment(comment.length() > MAX_COMMENT ? comment.substring(0, MAX_COMMENT) : comment);
+    /** Сбой сети, таймаут или 5xx у Telegram и почты — стоит повторить; 400, 403 и прочее — окончательно */
+    static boolean temporary(Exception e) {
+        if (e instanceof TelegramClient.TelegramException telegram) {
+            // 0 — Telegram не ответил: обрыв, таймаут или не-JSON от прокси
+            return telegram.getCode() == 0 || telegram.getCode() >= 500;
         }
-        taskSaver.save(task);
+        return EmailSendException.temporary(e);
+    }
+
+    private void undelivered(Task task, NotificationPayload payload, String error, boolean temporary) {
+        if (temporary && queue.retryLater(task, error)) {
+            log.info("Уведомление {} не доставлено, повторим позже (попытка {}): {}", task.getId(), task.getAttempts(), error);
+            return;
+        }
+        if (!temporary) {
+            queue.fail(task, error);
+        }
+        log.info("Уведомление {} не доставлено: {}", task.getId(), error);
+        count(payload, false);
+    }
+
+    private void count(NotificationPayload payload, boolean delivered) {
+        if (payload.getBroadcastId() != null) {
+            broadcasts.addResults(payload.getBroadcastId(), delivered ? 1 : 0, delivered ? 0 : 1);
+            broadcasts.finishIfComplete(payload.getBroadcastId());
+        }
     }
 }

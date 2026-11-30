@@ -14,12 +14,13 @@ import ru.trafficmarkering.model.studio.StudioProfile;
 import ru.trafficmarkering.model.task.Task;
 import ru.trafficmarkering.model.task.TaskStatus;
 import ru.trafficmarkering.repository.BroadcastRepository;
-import ru.trafficmarkering.repository.GetterTaskByStatus;
 import ru.trafficmarkering.repository.SaverTask;
+import ru.trafficmarkering.repository.TaskClaimer;
 import ru.trafficmarkering.repository.StudioProfileRepository;
 import ru.trafficmarkering.service.email.EmailService;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient;
 import ru.trafficmarkering.service.task.TaskAdder;
+import ru.trafficmarkering.service.task.TaskQueue;
 
 import java.util.Map;
 import java.util.Optional;
@@ -71,13 +72,13 @@ class NotificationsTest {
 
     @Test
     void runnerCountsBroadcastDeliveriesAndBlockedBot() throws Exception {
-        GetterTaskByStatus queue = mock(GetterTaskByStatus.class);
         SaverTask saver = mock(SaverTask.class);
         BroadcastRepository broadcasts = mock(BroadcastRepository.class);
         ObjectMapper json = new ObjectMapper();
         NotificationSender failing = mock(NotificationSender.class);
         doThrow(new TelegramClient.TelegramException(403, "blocked")).when(failing).send(any());
-        var runner = new NotificationTaskRunner(queue, saver, json, failing, mock(BroadcastService.class), broadcasts, 25);
+        var runner = new NotificationTaskRunner(new TaskQueue(mock(TaskClaimer.class), saver), json, failing,
+                mock(BroadcastService.class), broadcasts, 25);
 
         Task task = Task.builder().status(TaskStatus.NEW)
                 .payload(json.writeValueAsString(NotificationPayload.builder().chatId(1L).title("t").text("x")

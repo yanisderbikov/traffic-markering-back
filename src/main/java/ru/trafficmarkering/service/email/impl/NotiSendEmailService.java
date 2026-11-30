@@ -9,6 +9,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
+import ru.trafficmarkering.service.email.EmailSendException;
 import ru.trafficmarkering.service.email.EmailService;
 
 import java.nio.charset.StandardCharsets;
@@ -68,7 +69,7 @@ class NotiSendEmailService implements EmailService {
         }
         if (result.status() < 200 || result.status() >= 300) {
             log.error("NotiSend отклонил письмо на {}: HTTP {} body: {}", request.to(), result.status(), result.body());
-            throw new RuntimeException("NotiSend вернул HTTP " + result.status() + ": " + result.body());
+            throw new EmailSendException(result.status(), "NotiSend вернул HTTP " + result.status() + ": " + result.body());
         }
         log.info("NotiSend принял письмо на {}: HTTP {}", request.to(), result.status());
     }

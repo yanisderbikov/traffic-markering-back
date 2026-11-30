@@ -9,6 +9,7 @@ import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
+import ru.trafficmarkering.service.email.EmailSendException;
 import ru.trafficmarkering.service.email.EmailService;
 
 import java.nio.charset.StandardCharsets;
@@ -28,6 +29,7 @@ class AnyformsEmailService implements EmailService {
     private static final int CONNECT_TIMEOUT_MS = 5_000;
     private static final int READ_TIMEOUT_MS = 10_000;
     private static final int MAX_ATTEMPTS = 3;
+    private static final long RETRY_PAUSE_MS = 1_000;
 
     private final RestClient restClient;
 
@@ -69,7 +71,7 @@ class AnyformsEmailService implements EmailService {
                     log.info("Email-сервис принял письмо на {}: {}", to, result.body());
                     return;
                 }
-                last = new RuntimeException("Email-сервис вернул HTTP " + result.status() + ": " + result.body());
+                last = new EmailSendException(result.status(), "Email-сервис вернул HTTP " + result.status() + ": " + result.body());
                 if (result.status() < 500 && result.status() != 429) {
                     break;
                 }
@@ -77,8 +79,22 @@ class AnyformsEmailService implements EmailService {
                 last = e;
             }
             log.warn("Email-сервис: попытка {} отправки на {} не удалась: {}", attempt, to, last.getMessage());
+            if (attempt < MAX_ATTEMPTS && !pause(attempt)) {
+                break;
+            }
         }
         throw last;
+    }
+
+    /** Повтор сразу после отказа почти всегда получает тот же отказ — даём сервису 1, потом 2 секунды */
+    private static boolean pause(int attempt) {
+        try {
+            Thread.sleep(RETRY_PAUSE_MS * attempt);
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
     private record SendRequest(String type, String to, String subject, String html) {

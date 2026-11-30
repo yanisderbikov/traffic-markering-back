@@ -4,64 +4,63 @@ import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import ru.trafficmarkering.model.task.Task;
-import ru.trafficmarkering.model.task.TaskStatus;
-import ru.trafficmarkering.repository.SaverTask;
+import ru.trafficmarkering.model.task.TaskType;
+import ru.trafficmarkering.service.task.TaskQueue;
 
-import java.util.List;
+import java.util.Optional;
 
 @Log4j2
 public abstract class AbstractRunnableTask {
 
-    private static final int MAX_COMMENT_LENGTH = 1000;
-
-    private final SaverTask saverTask;
+    private final TaskQueue queue;
 
     @Value("${tasks.batch-size}")
     private int batchSize;
 
-    protected AbstractRunnableTask(SaverTask saverTask) {
-        this.saverTask = saverTask;
+    protected AbstractRunnableTask(TaskQueue queue) {
+        this.queue = queue;
     }
 
-    protected abstract List<Task> fetchBatch(int batchSize);
+    protected abstract TaskType type();
 
     protected abstract void process(Task task) throws Exception;
 
+    /** Сбой временный — задачу повторим позже. По умолчанию любой сбой окончательный */
+    protected boolean temporary(Exception e) {
+        return false;
+    }
+
     @Scheduled(fixedRateString = "${tasks.fixed-rate-ms}", initialDelayString = "${tasks.initial-delay-ms}")
     public void runBatch() {
-        List<Task> tasks;
         try {
-            tasks = fetchBatch(batchSize);
+            queue.releaseAbandoned(type());
+            // По одной: каждая закреплена за этим экземпляром только на время своей обработки
+            for (int i = 0; i < batchSize; i++) {
+                Optional<Task> task = queue.claim(type());
+                if (task.isEmpty()) {
+                    return;
+                }
+                runOne(task.get());
+            }
         } catch (Exception e) {
-            log.error("Не удалось забрать пачку тасок", e);
-            return;
-        }
-        for (Task task : tasks) {
-            runOne(task);
+            log.error("Сбой очереди тасок {}", type(), e);
         }
     }
 
     private void runOne(Task task) {
         try {
-            task.setStatus(TaskStatus.RUNNING);
-            saverTask.save(task);
-
             process(task);
-
-            task.setStatus(TaskStatus.DONE);
-            saverTask.save(task);
         } catch (Exception e) {
-            log.error("Ошибка во время исполнения таски {}", task.getId(), e);
-            task.setStatus(TaskStatus.FAILED);
-            task.setComment(crop(e.getMessage()));
-            saverTask.save(task);
+            if (!temporary(e)) {
+                log.error("Ошибка во время исполнения таски {}", task.getId(), e);
+                queue.fail(task, e.getMessage());
+            } else if (queue.retryLater(task, e.getMessage())) {
+                log.warn("Таска {} не выполнена, повторим позже (попытка {}): {}", task.getId(), task.getAttempts(), e.getMessage());
+            } else {
+                log.error("Таска {} не выполнена за {} попыток", task.getId(), task.getAttempts(), e);
+            }
+            return;
         }
-    }
-
-    private static String crop(String message) {
-        if (message == null) {
-            return null;
-        }
-        return message.length() > MAX_COMMENT_LENGTH ? message.substring(0, MAX_COMMENT_LENGTH) : message;
+        queue.done(task);
     }
 }
