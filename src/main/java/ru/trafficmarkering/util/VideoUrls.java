@@ -16,6 +16,14 @@ public final class VideoUrls {
             "^/([A-Za-z0-9_-]{6,64})");
     private static final Pattern TIKTOK_VIDEO = Pattern.compile(
             "/video/(\\d{6,32})");
+    /**
+     * Shortcode поста Instagram: /p/, /reel/, /reels/, /tv/, в том числе после ника (/ник/reel/…).
+     * /share/… — ссылка-редирект с другим кодом, /stories/… — не пост: их сначала разворачиваем.
+     * Тот же шаблон стоит в миграции V42_2, поэтому применяем его к строке ссылки целиком, а не к URI.
+     */
+    private static final Pattern INSTAGRAM_SHORTCODE = Pattern.compile(
+            "^(?:[A-Za-z][A-Za-z0-9+.-]*://)?[^/?#]+/(?!share/|stories/)(?:[A-Za-z0-9._]+/)?"
+                    + "(?:p|reels?|tv)/([A-Za-z0-9_-]{5,64})(?:[/?#]|$)");
 
     private VideoUrls() {
     }
@@ -45,22 +53,44 @@ public final class VideoUrls {
         return host.equals(domain) || host.endsWith("." + domain);
     }
 
+    /**
+     * Ключ ролика для защиты от повторной подачи. У площадок с роликами — только id ролика: любая форма ссылки
+     * на один ролик даёт один ключ. Id из ссылки не достать — null, такую ссылку принимать нельзя.
+     */
     public static String videoKey(Platform platform, String url) {
         if (platform == null || url == null || url.isBlank()) {
             return null;
         }
-        String identifier = switch (platform) {
-            case YOUTUBE_SHORTS -> youtubeVideoId(url);
-            case TIKTOK -> tiktokVideoId(url);
-            default -> null;
-        };
-        if (identifier == null) {
-            identifier = canonical(url);
+        if (Platform.acceptingVideos().contains(platform)) {
+            String id = videoId(platform, url);
+            return id != null ? platform.name() + ":" + id : null;
         }
+        String identifier = canonical(url);
         if (identifier == null) {
             identifier = url.trim().toLowerCase();
         }
         return platform.name() + ":" + identifier;
+    }
+
+    /** Id ролика на площадке: YouTube и TikTok — id видео, Instagram — shortcode (регистр значим). */
+    public static String videoId(Platform platform, String url) {
+        if (platform == null) {
+            return null;
+        }
+        return switch (platform) {
+            case YOUTUBE_SHORTS -> youtubeVideoId(url);
+            case TIKTOK -> tiktokVideoId(url);
+            case INSTAGRAM -> instagramShortcode(url);
+            default -> null;
+        };
+    }
+
+    public static String instagramShortcode(String url) {
+        if (url == null || url.isBlank()) {
+            return null;
+        }
+        Matcher matcher = INSTAGRAM_SHORTCODE.matcher(url.trim());
+        return matcher.find() ? matcher.group(1) : null;
     }
 
     public static String youtubeVideoId(String url) {

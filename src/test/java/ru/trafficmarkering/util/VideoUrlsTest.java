@@ -1,6 +1,8 @@
 package ru.trafficmarkering.util;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import ru.trafficmarkering.model.application.Platform;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -102,8 +104,67 @@ class VideoUrlsTest {
         String plain = VideoUrls.videoKey(Platform.INSTAGRAM, "https://instagram.com/reel/ABC123");
         String decorated = VideoUrls.videoKey(Platform.INSTAGRAM,
                 "https://www.instagram.com/reel/ABC123/?igsh=MzRlODBiNWFlZA==");
-        assertEquals("INSTAGRAM:instagram.com/reel/ABC123", plain);
+        assertEquals("INSTAGRAM:ABC123", plain);
         assertEquals(plain, decorated);
+    }
+
+    /** Один и тот же пост Instagram открывается по любой из этих ссылок — ключ у всех один. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "https://www.instagram.com/reel/C8ab_c-1Xyz/",
+            "https://instagram.com/reel/C8ab_c-1Xyz",
+            "instagram.com/reel/C8ab_c-1Xyz",
+            "https://www.instagram.com/reel/C8ab_c-1Xyz/?igsh=MzRlODBiNWFlZA==",
+            "https://www.instagram.com/reel/C8ab_c-1Xyz?utm_source=ig_web_copy_link#comments",
+            "https://www.instagram.com/reels/C8ab_c-1Xyz/",
+            "https://www.instagram.com/p/C8ab_c-1Xyz/",
+            "https://instagram.com/p/C8ab_c-1Xyz",
+            "https://www.instagram.com/tv/C8ab_c-1Xyz/",
+            "https://www.instagram.com/creator.name_1/reel/C8ab_c-1Xyz/",
+            "https://www.instagram.com/creator/p/C8ab_c-1Xyz/?img_index=1",
+            "https://m.instagram.com/reel/C8ab_c-1Xyz/",
+            "https://instagr.am/p/C8ab_c-1Xyz/",
+            "HTTPS://WWW.INSTAGRAM.COM/reel/C8ab_c-1Xyz/"
+    })
+    void videoKey_instagramShortcodeFromEveryLinkForm(String url) {
+        assertEquals("INSTAGRAM:C8ab_c-1Xyz", VideoUrls.videoKey(Platform.INSTAGRAM, url));
+    }
+
+    @Test
+    void videoKey_instagramShortcodeIsCaseSensitive() {
+        assertNotEquals(
+                VideoUrls.videoKey(Platform.INSTAGRAM, "https://www.instagram.com/reel/ABC123/"),
+                VideoUrls.videoKey(Platform.INSTAGRAM, "https://www.instagram.com/reel/abc123/"));
+    }
+
+    /** Профиль, поиск, сторис и share-редирект — не ссылка на пост: ключа нет, ссылку сначала разворачивают. */
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "https://www.instagram.com/creator/",
+            "https://www.instagram.com/",
+            "https://www.instagram.com/explore/tags/vpn/",
+            "https://www.instagram.com/stories/creator/3300000000000000000/",
+            "https://www.instagram.com/share/reel/BAxyz12345/",
+            "https://www.instagram.com/share/p/BAxyz12345",
+            "https://www.instagram.com/reel/",
+            "https://www.instagram.com/reel/abc/"
+    })
+    void videoKey_instagramLinkWithoutPostHasNoKey(String url) {
+        assertNull(VideoUrls.instagramShortcode(url));
+        assertNull(VideoUrls.videoKey(Platform.INSTAGRAM, url));
+    }
+
+    @Test
+    void videoKey_tiktokShortLinkHasNoKeyUntilResolved() {
+        assertNull(VideoUrls.videoKey(Platform.TIKTOK, "https://vm.tiktok.com/ZMabcdefg/"));
+        assertNull(VideoUrls.videoKey(Platform.TIKTOK, "https://www.tiktok.com/t/ZTRabcdef/"));
+        assertEquals("TIKTOK:7300000000000000000", VideoUrls.videoKey(Platform.TIKTOK,
+                "https://www.tiktok.com/@creator/video/7300000000000000000?_r=1&_t=ZM-8"));
+    }
+
+    @Test
+    void videoKey_youtubeLinkWithoutVideoHasNoKey() {
+        assertNull(VideoUrls.videoKey(Platform.YOUTUBE_SHORTS, "https://www.youtube.com/@creator"));
     }
 
     @Test

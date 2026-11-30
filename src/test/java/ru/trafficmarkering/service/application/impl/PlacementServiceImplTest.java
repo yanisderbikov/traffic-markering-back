@@ -121,7 +121,7 @@ class PlacementServiceImplTest {
             application.setVideoUrl(VIDEO);
             application.setVideoKey("YOUTUBE_SHORTS:dQw4w9WgXcQ");
             return null;
-        }).when(videoChecks).attach(any(), any(), any(), any());
+        }).when(videoChecks).attach(any(), any(), any(), any(String.class));
     }
 
     @Test

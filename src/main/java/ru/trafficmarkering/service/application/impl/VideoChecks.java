@@ -33,31 +33,49 @@ class VideoChecks {
 
     /** Прописывает проверенный ролик в отклик: площадка, полная ссылка, ключ. Статус не трогает. */
     void attach(Application application, Campaign campaign, User creator, String rawVideoUrl) {
-        Platform platform = requirePlatform(rawVideoUrl);
-        requireAcceptedByCampaign(campaign, platform);
-        requireConnectedAccount(creator, platform);
-        String videoUrl = resolveVideoUrl(platform, rawVideoUrl);
-        String videoKey = VideoUrls.videoKey(platform, videoUrl);
-        requireVideoNotSubmitted(videoKey, creator, application);
-        socialVideoOwnership.requireOwnedBy(creator, platform, videoUrl);
+        attach(application, campaign, creator, identify(rawVideoUrl));
+    }
 
-        application.setPlatform(platform);
-        application.setVideoUrl(videoUrl);
-        application.setVideoKey(videoKey);
+    /** То же для уже распознанного ролика ({@link #identify}): ссылку второй раз не разворачиваем. */
+    void attach(Application application, Campaign campaign, User creator, Video video) {
+        requireAcceptedByCampaign(campaign, video.platform());
+        requireConnectedAccount(creator, video.platform());
+        requireVideoNotSubmitted(video.key(), creator, application);
+        socialVideoOwnership.requireOwnedBy(creator, video.platform(), video.url());
+
+        application.setPlatform(video.platform());
+        application.setVideoUrl(video.url());
+        application.setVideoKey(video.key());
     }
 
     /**
-     * Короткие ссылки (vm.tiktok.com, youtu.be в редиректе) разворачиваем до полной:
-     * иначе один и тот же ролик под двумя ссылками пройдёт как два разных.
-     * Площадка недоступна — работаем с тем, что прислали.
+     * Площадка, полная ссылка и ключ ролика — без платных запросов к площадке. Ключ строится только по id ролика:
+     * короткую или редирект-ссылку сначала разворачиваем, а если id так и не нашёлся — 400. Ключ «по адресу»
+     * давал бы каждой форме ссылки на один ролик свой ключ, и ролик подавался бы повторно.
      */
-    private String resolveVideoUrl(Platform platform, String videoUrl) {
-        boolean identified = switch (platform) {
-            case TIKTOK -> VideoUrls.tiktokVideoId(videoUrl) != null;
-            case YOUTUBE_SHORTS -> VideoUrls.youtubeVideoId(videoUrl) != null;
-            default -> true;
+    Video identify(String rawVideoUrl) {
+        Platform platform = requirePlatform(rawVideoUrl);
+        String videoUrl = VideoUrls.videoId(platform, rawVideoUrl) != null
+                ? rawVideoUrl
+                : shortLinkResolver.resolve(rawVideoUrl);
+        // Редирект увёл на другую площадку — это уже не тот ролик, который креатор подаёт
+        String videoKey = VideoUrls.detectPlatform(videoUrl) == platform
+                ? VideoUrls.videoKey(platform, videoUrl)
+                : null;
+        if (videoKey == null) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, unrecognizedVideoHint(platform));
+        }
+        return new Video(platform, videoUrl, videoKey);
+    }
+
+    private static String unrecognizedVideoHint(Platform platform) {
+        String example = switch (platform) {
+            case TIKTOK -> "tiktok.com/@ник/video/…";
+            case INSTAGRAM -> "instagram.com/reel/…";
+            default -> "youtube.com/shorts/…";
         };
-        return identified ? videoUrl : shortLinkResolver.resolve(videoUrl);
+        return "Не распознали ролик " + platform.getDescription() + " по ссылке — пришлите полную ссылку "
+                + "на сам ролик вида " + example;
     }
 
     private Platform requirePlatform(String videoUrl) {
@@ -103,5 +121,9 @@ class VideoChecks {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Этот ролик уже подан на площадке другим креатором");
         });
+    }
+
+    /** Распознанный ролик: площадка, полная ссылка (после разворота) и ключ по id ролика. */
+    record Video(Platform platform, String url, String key) {
     }
 }
