@@ -1,0 +1,79 @@
+package ru.trafficmarkering.service.campaign.impl;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.dto.campaign.CampaignDTO;
+import ru.trafficmarkering.model.Role;
+import ru.trafficmarkering.model.User;
+import ru.trafficmarkering.model.campaign.Campaign;
+import ru.trafficmarkering.model.campaign.CampaignStatus;
+import ru.trafficmarkering.repository.GetterApplication;
+import ru.trafficmarkering.repository.GetterCampaign;
+import ru.trafficmarkering.repository.GetterCustomerProfile;
+import ru.trafficmarkering.service.storage.FileStorage;
+
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+class CampaignBoardServiceImplTest {
+
+    private final GetterCampaign getterCampaign = mock(GetterCampaign.class);
+    private final GetterApplication getterApplication = mock(GetterApplication.class);
+    private final GetterCustomerProfile getterCustomerProfile = mock(GetterCustomerProfile.class);
+
+    private final CampaignBoardServiceImpl service = new CampaignBoardServiceImpl(
+            getterCampaign, getterApplication, getterCustomerProfile, mock(FileStorage.class));
+
+    private final User customer = User.builder().id(1L).name("Заказчик").role(Role.CUSTOMER).build();
+
+    @Test
+    void publicCard_hidesDraftLikeMissingCampaign() {
+        Campaign draft = campaign("DRAFT001", CampaignStatus.DRAFT);
+        when(getterCampaign.getByPublicId("DRAFT001")).thenReturn(Optional.of(draft));
+        when(getterCampaign.getByPublicId("NOPE0000")).thenReturn(Optional.empty());
+
+        ResponseStatusException hidden = assertThrows(ResponseStatusException.class,
+                () -> service.getByPublicId("DRAFT001"));
+        ResponseStatusException missing = assertThrows(ResponseStatusException.class,
+                () -> service.getByPublicId("NOPE0000"));
+
+        assertEquals(HttpStatus.NOT_FOUND, hidden.getStatusCode());
+        assertEquals(HttpStatus.NOT_FOUND, missing.getStatusCode());
+    }
+
+    @Test
+    void publicCard_showsActivePausedAndCompleted() {
+        for (CampaignStatus status : List.of(CampaignStatus.ACTIVE, CampaignStatus.PAUSED, CampaignStatus.COMPLETED)) {
+            String publicId = "PUB" + status.ordinal() + "0000";
+            Campaign campaign = campaign(publicId, status);
+            when(getterCampaign.getByPublicId(publicId)).thenReturn(Optional.of(campaign));
+            when(getterApplication.getByCampaignIdOrderByCreatedAt(any())).thenReturn(List.of());
+            when(getterCustomerProfile.getByUserId(any())).thenReturn(Optional.empty());
+
+            CampaignDTO card = service.getByPublicId(publicId);
+
+            assertEquals(publicId, card.publicId(), "карточка в статусе " + status);
+        }
+    }
+
+    private Campaign campaign(String publicId, CampaignStatus status) {
+        return Campaign.builder()
+                .id(UUID.randomUUID())
+                .publicId(publicId)
+                .title("Оффер")
+                .customer(customer)
+                .status(status)
+                .ratePerThousandKopecks(50_00L)
+                .budgetKopecks(100_000_00L)
+                .spentKopecks(0L)
+                .build();
+    }
+}
