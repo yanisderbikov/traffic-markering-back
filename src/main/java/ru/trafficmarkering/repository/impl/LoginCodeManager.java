@@ -16,6 +16,9 @@ import java.util.Optional;
 @Log4j2
 class LoginCodeManager implements LoginCodeStore {
 
+    /** Пространство advisory-блокировок выпуска кода входа */
+    static final int ISSUE_LOCK_NAMESPACE = 0x4C43;
+
     private final LoginCodeRepo loginCodeRepo;
 
     @Override
@@ -78,6 +81,18 @@ class LoginCodeManager implements LoginCodeStore {
             return loginCodeRepo.countByEmailAndCreatedAtAfter(email, since);
         } catch (Exception e) {
             log.error("countIssuedSince failed", e);
+            throw new RuntimeException("Database exception", e);
+        }
+    }
+
+    // MANDATORY: блокировка живёт до конца транзакции вызывающего; вне транзакции она снялась бы сразу
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public boolean tryLockIssue(String email) {
+        try {
+            return loginCodeRepo.tryAdvisoryXactLock(ISSUE_LOCK_NAMESPACE, email);
+        } catch (Exception e) {
+            log.error("tryLockIssue failed", e);
             throw new RuntimeException("Database exception", e);
         }
     }

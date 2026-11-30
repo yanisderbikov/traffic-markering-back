@@ -40,9 +40,13 @@ class AuthServiceImpl implements AuthService {
 
     private static final Duration CODE_TTL = Duration.ofMinutes(10);
     private static final Duration RESEND_COOLDOWN = Duration.ofSeconds(30);
-    /** Каждый новый код даёт ещё MAX_ATTEMPTS попыток, поэтому выпуск кодов на почту тоже ограничен */
     private static final Duration ISSUE_WINDOW = Duration.ofHours(1);
-    private static final int MAX_CODES_PER_WINDOW = 5;
+    /**
+     * Общий потолок писем на почту со всех адресов: каждый код даёт ещё MAX_ATTEMPTS попыток.
+     * Квоту хозяина почты держит лимит по адресу клиента (AuthRateLimiter), этот — запас против
+     * распределённого перебора и почтовой бомбардировки, поэтому он выше
+     */
+    static final int MAX_CODES_PER_EMAIL = 20;
     private static final SecureRandom RANDOM = new SecureRandom();
 
     private final UserRepository userRepository;
@@ -53,6 +57,7 @@ class AuthServiceImpl implements AuthService {
     private final AccountProvisioningService accountProvisioningService;
     private final PartnerService partnerService;
     private final FileStorage fileStorage;
+    private final AuthRateLimiter rateLimiter;
 
     @Override
     @Transactional
@@ -167,6 +172,11 @@ class AuthServiceImpl implements AuthService {
     }
 
     private void consumeCode(String email, String code) {
+        // Неудачный ввод считается и по адресу клиента: попытки кода общие, и без этого посторонний,
+        // зная почту, сжигал бы их хозяину. Слот берём до похода в базу — заблокированный адрес не тратит
+        // попытки кода; любой исход, кроме входа, остаётся в лимите, иначе «код не найден» был бы
+        // бесплатным способом узнать, что хозяину пришёл новый код
+        AuthRateLimiter.Permit failure = rateLimiter.acquireVerifyFailure(email);
         LoginCode loginCode = loginCodeStore.getLatestActive(email)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
                         "Код не найден. Запросите новый."));
@@ -188,6 +198,7 @@ class AuthServiceImpl implements AuthService {
         if (!loginCodeStore.markUsed(loginCode.getId())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Код уже использован. Запросите новый.");
         }
+        failure.release();
     }
 
     private Set<CabinetTab> tabsOf(User user) {
@@ -200,6 +211,25 @@ class AuthServiceImpl implements AuthService {
     }
 
     private void sendCode(String email) {
+        // Сначала лимиты по адресу клиента: они в памяти, и отбитый запрос не берёт блокировку почты
+        AuthRateLimiter.Permit permit = rateLimiter.acquireCode(email);
+        try {
+            issueCode(email);
+        } catch (RuntimeException e) {
+            // Письмо не ушло — в квоту адреса не идёт
+            permit.release();
+            throw e;
+        }
+    }
+
+    private void issueCode(String email) {
+        // Выпуск кода на одну почту — строго по одному до конца транзакции: без блокировки параллельный залп
+        // читал кулдаун и счётчик писем до чьего-либо коммита и проходил обе проверки. Не ждём, а отвечаем 429:
+        // письмо уходит синхронно, и очередь ждущих держала бы соединения пула
+        if (!loginCodeStore.tryLockIssue(email)) {
+            throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
+                    "Код уже отправляется. Проверьте почту или запросите новый через 30 секунд.");
+        }
         var existing = loginCodeStore.getLatestActive(email);
         if (existing.isPresent() && !existing.get().isExpired()
                 && existing.get().getCreatedAt() != null
@@ -207,9 +237,9 @@ class AuthServiceImpl implements AuthService {
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
                     "Код уже отправлен. Проверьте почту или запросите новый через 30 секунд.");
         }
-        if (loginCodeStore.countIssuedSince(email, Instant.now().minus(ISSUE_WINDOW)) >= MAX_CODES_PER_WINDOW) {
+        if (loginCodeStore.countIssuedSince(email, Instant.now().minus(ISSUE_WINDOW)) >= MAX_CODES_PER_EMAIL) {
             throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,
-                    "Код на эту почту уже отправляли " + MAX_CODES_PER_WINDOW + " раз за час. "
+                    "Код на эту почту уже отправляли " + MAX_CODES_PER_EMAIL + " раз за час. "
                             + "Проверьте папку «Спам» или попробуйте позже.");
         }
 

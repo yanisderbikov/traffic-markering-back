@@ -53,4 +53,22 @@ class LoginCodeManagerTest {
         assertThat(manager.countIssuedSince("a@b.ru", since)).isEqualTo(3L);
         verify(loginCodeRepo).countByEmailAndCreatedAtAfter("a@b.ru", since);
     }
+
+    @Test
+    void issueLockRequiresCallersTransaction() throws NoSuchMethodException {
+        // Транзакционная advisory-блокировка вне транзакции снялась бы сразу после запроса и ничего не защитила
+        TransactionAttribute attribute = new AnnotationTransactionAttributeSource().getTransactionAttribute(
+                LoginCodeManager.class.getMethod("tryLockIssue", String.class), LoginCodeManager.class);
+
+        assertThat(attribute).isNotNull();
+        assertThat(attribute.getPropagationBehavior()).isEqualTo(TransactionDefinition.PROPAGATION_MANDATORY);
+    }
+
+    @Test
+    void issueLockUsesOwnNamespaceAndReportsBusyLock() {
+        when(loginCodeRepo.tryAdvisoryXactLock(LoginCodeManager.ISSUE_LOCK_NAMESPACE, "a@b.ru")).thenReturn(true, false);
+
+        assertThat(manager.tryLockIssue("a@b.ru")).isTrue();
+        assertThat(manager.tryLockIssue("a@b.ru")).isFalse();
+    }
 }

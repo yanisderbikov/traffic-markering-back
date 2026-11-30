@@ -30,4 +30,11 @@ interface LoginCodeRepo extends JpaRepository<LoginCode, Long> {
     int markUsed(@Param("id") Long id);
 
     long countByEmailAndCreatedAtAfter(String email, Instant since);
+
+    /**
+     * Транзакционная advisory-блокировка на почту, не ждёт: занята — false.
+     * Ключ из двух int — пространство namespace не пересекается с блокировками по одному bigint
+     */
+    @Query(value = "SELECT pg_try_advisory_xact_lock(:namespace, hashtext(:email))", nativeQuery = true)
+    boolean tryAdvisoryXactLock(@Param("namespace") int namespace, @Param("email") String email);
 }
