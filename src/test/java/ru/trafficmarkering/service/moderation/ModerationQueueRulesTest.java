@@ -98,6 +98,30 @@ class ModerationQueueRulesTest {
     }
 
     @Test
+    void closedCaptionCutsLongReasonToTelegramLimit() {
+        ModerationCard.Data data = new ModerationCard.Data("A1B2C3D4", "Кампания ".repeat(12), "Требование ".repeat(300),
+                "Креатор", "TikTok", "https://www.tiktok.com/@user/video/1234567890123456789", "Юмор", 15_000L,
+                FraudStatus.SUSPICIOUS, 40);
+        String text = ModerationCard.text(data, Instant.parse("2026-11-26T11:35:00Z"), ZoneOffset.ofHours(3), true);
+        String reason = ("Шумно & <неразборчиво> ".repeat(30)).substring(0, ModerationBot.REASON_MAX);
+        String uncut = ModerationCard.closed(text, ModerationCard.verdict(ApplicationStatus.REJECTED, reason));
+        assertTrue(ModerationCard.visibleLength(uncut) > ModerationCard.CAPTION_LIMIT, "без обрезки подпись не влезает");
+
+        String caption = ModerationCard.closedCaption(text, ApplicationStatus.REJECTED, reason);
+
+        assertTrue(ModerationCard.visibleLength(caption) <= ModerationCard.CAPTION_LIMIT, "длина " + ModerationCard.visibleLength(caption));
+        assertFalse(caption.contains("Ответьте до"));
+        String shown = caption.substring(caption.indexOf("</b>: ") + 6).replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&amp;", "&");
+        assertTrue(shown.endsWith("…"));
+        assertTrue(reason.startsWith(shown.substring(0, shown.length() - 1).strip()), "обрезана по сырому тексту: " + shown);
+        assertEquals(ModerationCard.closed(text, ModerationCard.verdict(ApplicationStatus.REJECTED, "Нет интеграции")),
+                ModerationCard.closedCaption(text, ApplicationStatus.REJECTED, "Нет интеграции"));
+        assertEquals(ModerationCard.closed(text, ModerationCard.verdict(ApplicationStatus.APPROVED, null)),
+                ModerationCard.closedCaption(text, ApplicationStatus.APPROVED, null));
+    }
+
+    @Test
     @SuppressWarnings("unchecked")
     void toHoursGoAroundTheClock() {
         Map<String, Object> markup = ModerationBot.toHoursKeyboard(22);

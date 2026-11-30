@@ -3,6 +3,7 @@ package ru.trafficmarkering.service.auth.impl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.dto.CabinetTabDTO;
@@ -21,6 +22,7 @@ import ru.trafficmarkering.service.email.EmailService;
 import ru.trafficmarkering.service.partner.PartnerService;
 import ru.trafficmarkering.service.user.AccountProvisioningService;
 
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Optional;
@@ -30,14 +32,21 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doNothing;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class AuthServiceImplTest {
 
     private static final String EMAIL = "creator@traffic.ru";
+    private static final Long CODE_ID = 42L;
+    private static final String ATTACKER_IP = "203.0.113.7";
+    private static final String OWNER_IP = "198.51.100.4";
 
     private UserRepository userRepository;
     private LoginCodeStore loginCodeStore;
@@ -47,6 +56,7 @@ class AuthServiceImplTest {
     private AccountProvisioningService accountProvisioningService;
     private PartnerService partnerService;
     private AuthServiceImpl authService;
+    private String clientIp = OWNER_IP;
 
     @BeforeEach
     void setUp() {
@@ -59,10 +69,14 @@ class AuthServiceImplTest {
         partnerService = mock(PartnerService.class);
         authService = new AuthServiceImpl(userRepository, loginCodeStore, emailService, jwtTokenService,
                 currentUserService, accountProvisioningService, partnerService,
-                mock(ru.trafficmarkering.service.storage.FileStorage.class));
+                mock(ru.trafficmarkering.service.storage.FileStorage.class),
+                new AuthRateLimiter(() -> clientIp, Clock.systemUTC()));
         when(partnerService.findByCode(any())).thenReturn(Optional.empty());
         when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
         when(loginCodeStore.save(any(LoginCode.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(loginCodeStore.reserveAttempt(CODE_ID)).thenReturn(true);
+        when(loginCodeStore.markUsed(CODE_ID)).thenReturn(true);
+        when(loginCodeStore.tryLockIssue(anyString())).thenReturn(true);
     }
 
     private static User verifiedUser(Role role) {
@@ -71,6 +85,7 @@ class AuthServiceImplTest {
 
     private static LoginCode freshCode(String code) {
         return LoginCode.builder()
+                .id(CODE_ID)
                 .email(EMAIL)
                 .code(code)
                 .expiresAt(Instant.now().plus(Duration.ofMinutes(10)))
@@ -129,24 +144,253 @@ class AuthServiceImplTest {
         assertThat(response.role()).isEqualTo("CREATOR");
         assertThat(response.email()).isEqualTo(EMAIL);
         assertThat(response.name()).isEqualTo("Аня");
-        assertThat(code.getUsed()).isTrue();
+        InOrder order = inOrder(loginCodeStore);
+        order.verify(loginCodeStore).reserveAttempt(CODE_ID);
+        order.verify(loginCodeStore).markUsed(CODE_ID);
     }
 
     @Test
-    void verifyCountsWrongAttemptsAndBlocksAfterLimit() {
-        LoginCode code = freshCode("123456");
-        code.setAttempts(LoginCode.MAX_ATTEMPTS - 1);
-        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.of(code));
+    void verifyWrongCodeSpendsAttemptAtomicallyAndKeepsCodeActive() {
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.of(freshCode("123456")));
 
         assertThatThrownBy(() -> authService.verify(EMAIL, "000000"))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("Неверный код");
-        assertThat(code.getAttempts()).isEqualTo(LoginCode.MAX_ATTEMPTS);
+
+        // Попытка списана условным UPDATE в своей транзакции, а не сохранением сущности из памяти,
+        // которое откатывалось вместе с ответом 400 и теряло параллельные инкременты
+        verify(loginCodeStore).reserveAttempt(CODE_ID);
+        verify(loginCodeStore, never()).save(any(LoginCode.class));
+        verify(loginCodeStore, never()).markUsed(any());
+        verify(jwtTokenService, never()).createToken(anyString(), any(), anyString());
+    }
+
+    @Test
+    void verifyRejectsEvenCorrectCodeWhenAttemptsAreSpent() {
+        // Счётчик в памяти свежий: решает только атомарный UPDATE в базе
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.of(freshCode("123456")));
+        when(loginCodeStore.reserveAttempt(CODE_ID)).thenReturn(false);
 
         assertThatThrownBy(() -> authService.verify(EMAIL, "123456"))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("Слишком много попыток");
-        assertThat(code.getUsed()).isFalse();
+
+        verify(loginCodeStore, never()).markUsed(any());
+        verify(userRepository, never()).findByUsername(anyString());
+        verify(jwtTokenService, never()).createToken(anyString(), any(), anyString());
+    }
+
+    @Test
+    void verifyRejectsCodeAlreadyUsedByParallelRequest() {
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.of(freshCode("123456")));
+        when(loginCodeStore.markUsed(CODE_ID)).thenReturn(false);
+
+        assertThatThrownBy(() -> authService.verify(EMAIL, "123456"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Код уже использован");
+
+        verify(jwtTokenService, never()).createToken(anyString(), any(), anyString());
+    }
+
+    @Test
+    void confirmEmailLinkSpendsAttemptOnWrongCodeAndKeepsTelegramLogin() {
+        User telegramUser = User.builder().id(3L).username("tg:777").name("Аня").role(Role.CREATOR).build();
+        when(currentUserService.require()).thenReturn(telegramUser);
+        when(userRepository.existsByUsername(EMAIL)).thenReturn(false);
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.of(freshCode("123456")));
+
+        assertThatThrownBy(() -> authService.confirmEmailLink(EMAIL, "000000"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("Неверный код");
+
+        verify(loginCodeStore).reserveAttempt(CODE_ID);
+        assertThat(telegramUser.getUsername()).isEqualTo("tg:777");
+        verify(userRepository, never()).save(any(User.class));
+    }
+
+    @Test
+    void requestCodeLimitsCodesPerEmailPerHour() {
+        when(userRepository.existsByUsername(EMAIL)).thenReturn(true);
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
+        when(loginCodeStore.countIssuedSince(eq(EMAIL), any(Instant.class)))
+                .thenReturn((long) AuthServiceImpl.MAX_CODES_PER_EMAIL);
+
+        assertThatThrownBy(() -> authService.requestCode(EMAIL))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("за час")
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+
+        ArgumentCaptor<Instant> since = ArgumentCaptor.forClass(Instant.class);
+        verify(loginCodeStore).countIssuedSince(eq(EMAIL), since.capture());
+        assertThat(since.getValue()).isBetween(
+                Instant.now().minus(Duration.ofHours(1)).minusSeconds(5),
+                Instant.now().minus(Duration.ofHours(1)));
+        verify(loginCodeStore, never()).invalidateAll(anyString());
+        verify(loginCodeStore, never()).save(any(LoginCode.class));
+        verify(emailService, never()).sendEmail(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void requestCodeSendsWhileUnderHourlyLimit() {
+        when(userRepository.existsByUsername(EMAIL)).thenReturn(true);
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
+        when(loginCodeStore.countIssuedSince(eq(EMAIL), any(Instant.class)))
+                .thenReturn((long) AuthServiceImpl.MAX_CODES_PER_EMAIL - 1);
+
+        authService.requestCode(EMAIL);
+
+        verify(emailService).sendEmail(eq(EMAIL), anyString(), anyString());
+    }
+
+    @Test
+    void registerDoesNotSendCodeOverHourlyLimit() {
+        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.empty());
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
+        when(loginCodeStore.countIssuedSince(eq(EMAIL), any(Instant.class)))
+                .thenReturn((long) AuthServiceImpl.MAX_CODES_PER_EMAIL);
+
+        assertThatThrownBy(() -> authService.register(
+                RegisterRequestDTO.builder().email(EMAIL).name("Аня").role(Role.CREATOR).build()))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        verify(emailService, never()).sendEmail(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void strangerKnowingEmailCannotSpendOwnersCodeQuota() {
+        // Сценарий ревью: посторонний запрашивает коды на чужую почту до лимита — хозяин всё равно получает код
+        when(userRepository.existsByUsername(EMAIL)).thenReturn(true);
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
+        clientIp = ATTACKER_IP;
+        for (int i = 0; i < AuthRateLimiter.CODES_PER_EMAIL_AND_IP; i++) {
+            authService.requestCode(EMAIL);
+        }
+        assertThatThrownBy(() -> authService.requestCode(EMAIL))
+                .isInstanceOf(ResponseStatusException.class)
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+
+        clientIp = OWNER_IP;
+        authService.requestCode(EMAIL);
+
+        verify(emailService, times(AuthRateLimiter.CODES_PER_EMAIL_AND_IP + 1))
+                .sendEmail(eq(EMAIL), anyString(), anyString());
+    }
+
+    @Test
+    void strangerCannotBurnAttemptsPastOwnLimitAndOwnerStillLogsIn() {
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.of(freshCode("123456")));
+        clientIp = ATTACKER_IP;
+        for (int i = 0; i < AuthRateLimiter.FAILURES_PER_EMAIL_AND_IP; i++) {
+            assertThatThrownBy(() -> authService.verify(EMAIL, "000000"))
+                    .hasMessageContaining("Неверный код");
+        }
+
+        assertThatThrownBy(() -> authService.verify(EMAIL, "000000"))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("неудачных попыток")
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        // Отбитый адрес не дошёл до базы и не сжёг попытку кода
+        verify(loginCodeStore, times(AuthRateLimiter.FAILURES_PER_EMAIL_AND_IP)).reserveAttempt(CODE_ID);
+
+        clientIp = OWNER_IP;
+        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.of(verifiedUser(Role.CREATOR)));
+        when(jwtTokenService.createToken(EMAIL, Role.CREATOR, "Аня")).thenReturn("jwt");
+        assertThat(authService.verify(EMAIL, "123456").token()).isEqualTo("jwt");
+    }
+
+    @Test
+    void anyFailedVerifyCountsSoPollingForNewCodeIsNotFree() {
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
+        clientIp = ATTACKER_IP;
+        for (int i = 0; i < AuthRateLimiter.FAILURES_PER_EMAIL_AND_IP; i++) {
+            assertThatThrownBy(() -> authService.verify(EMAIL, "000000")).hasMessageContaining("Код не найден");
+        }
+
+        assertThatThrownBy(() -> authService.verify(EMAIL, "000000"))
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+    }
+
+    @Test
+    void successfulLoginsDoNotCountAsFailures() {
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.of(freshCode("123456")));
+        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.of(verifiedUser(Role.CREATOR)));
+        when(jwtTokenService.createToken(EMAIL, Role.CREATOR, "Аня")).thenReturn("jwt");
+
+        for (int i = 0; i < AuthRateLimiter.FAILURES_PER_IP + 1; i++) {
+            assertThat(authService.verify(EMAIL, "123456").token()).isEqualTo("jwt");
+        }
+    }
+
+    @Test
+    void failedSendDoesNotSpendAddressQuota() {
+        when(userRepository.existsByUsername(EMAIL)).thenReturn(true);
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
+        doThrow(new RuntimeException("почта недоступна"))
+                .when(emailService).sendEmail(anyString(), anyString(), anyString());
+        for (int i = 0; i < AuthRateLimiter.CODES_PER_EMAIL_AND_IP; i++) {
+            assertThatThrownBy(() -> authService.requestCode(EMAIL)).hasMessageContaining("почта недоступна");
+        }
+
+        doNothing().when(emailService).sendEmail(anyString(), anyString(), anyString());
+        authService.requestCode(EMAIL);
+    }
+
+    @Test
+    void issueLockIsTakenBeforeCooldownAndHourlyChecks() {
+        when(userRepository.existsByUsername(EMAIL)).thenReturn(true);
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
+
+        authService.requestCode(EMAIL);
+
+        InOrder order = inOrder(loginCodeStore, emailService);
+        order.verify(loginCodeStore).tryLockIssue(EMAIL);
+        order.verify(loginCodeStore).getLatestActive(EMAIL);
+        order.verify(loginCodeStore).countIssuedSince(eq(EMAIL), any(Instant.class));
+        order.verify(loginCodeStore).invalidateAll(EMAIL);
+        order.verify(loginCodeStore).save(any(LoginCode.class));
+        order.verify(emailService).sendEmail(eq(EMAIL), anyString(), anyString());
+    }
+
+    @Test
+    void parallelIssueForSameEmailGets429InsteadOfSecondLetter() {
+        // Блокировку держит параллельный запрос: проверки кулдауна и счётчика ему ещё не видны
+        when(userRepository.existsByUsername(EMAIL)).thenReturn(true);
+        when(loginCodeStore.tryLockIssue(EMAIL)).thenReturn(false);
+
+        assertThatThrownBy(() -> authService.requestCode(EMAIL))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("уже отправляется")
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        verify(loginCodeStore, never()).getLatestActive(anyString());
+        verify(loginCodeStore, never()).save(any(LoginCode.class));
+        verify(emailService, never()).sendEmail(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void registerAndEmailLinkShareAddressQuotaWithRequestCode() {
+        when(userRepository.findByUsername(EMAIL)).thenReturn(Optional.empty());
+        when(userRepository.existsByUsername(EMAIL)).thenReturn(false);
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
+        when(currentUserService.require()).thenAnswer(inv ->
+                User.builder().id(3L).username("tg:777").name("Аня").role(Role.CREATOR).build());
+        clientIp = ATTACKER_IP;
+        for (int i = 0; i < AuthRateLimiter.CODES_PER_EMAIL_AND_IP; i++) {
+            if (i % 2 == 0) {
+                authService.register(RegisterRequestDTO.builder().email(EMAIL).name("Аня").role(Role.CREATOR).build());
+            } else {
+                authService.requestEmailLink(EMAIL);
+            }
+        }
+
+        assertThatThrownBy(() -> authService.requestEmailLink(EMAIL))
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
     }
 
     @Test

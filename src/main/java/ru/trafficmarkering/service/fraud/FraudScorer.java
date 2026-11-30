@@ -50,14 +50,16 @@ public class FraudScorer {
     private final FraudProperties properties;
 
     /**
+     * Результат зависит только от входных данных, не от текущего времени: перепроверка той же
+     * истории через неделю даёт те же баллы, и подозрение не снимается само.
+     *
      * @param snapshots история замеров в любом порядке
      * @param followers подписчики аккаунта креатора на площадке ролика; null — неизвестно
      */
     public FraudAssessment assess(Application application,
                                   Campaign campaign,
                                   List<ApplicationViewSnapshot> snapshots,
-                                  Long followers,
-                                  Instant now) {
+                                  Long followers) {
         List<ApplicationViewSnapshot> ordered = snapshots.stream()
                 .filter(snapshot -> snapshot.getCapturedAt() != null)
                 .sorted(Comparator.comparing(ApplicationViewSnapshot::getCapturedAt))
@@ -71,7 +73,7 @@ public class FraudScorer {
             long views = latest.totalViews();
 
             checkDrop(ordered, flags);
-            checkVelocity(application, ordered, views, now, flags);
+            checkVelocity(application, ordered, views, flags);
             if (views >= properties.getMinViewsForRatios()) {
                 boolean lowEngagement = checkEngagement(metrics, views, flags);
                 checkRetention(metrics, views, flags);
@@ -149,11 +151,12 @@ public class FraudScorer {
     /**
      * Боты приходят ступенькой: за один замер прилетает треть всего счётчика уже после того,
      * как ролик отлежал первые двое суток. Органика первых часов под правило не попадает.
+     * Неделя отсчитывается от последнего замера: новых замеров после подачи может не быть,
+     * и окно от текущего времени через неделю молча снимало бы флаг с той же истории.
      */
     private void checkVelocity(Application application,
                                List<ApplicationViewSnapshot> ordered,
                                long totalViews,
-                               Instant now,
                                List<FraudFlag> flags) {
         if (totalViews < properties.getMinViewsForRatios()) {
             return;
@@ -162,7 +165,7 @@ public class FraudScorer {
                 ? application.getVideoPublishedAt()
                 : application.getCreatedAt();
         Instant warmedUp = born != null ? born.plus(WARM_UP) : Instant.MIN;
-        Instant windowStart = now.minus(VELOCITY_WINDOW);
+        Instant windowStart = ordered.get(ordered.size() - 1).getCapturedAt().minus(VELOCITY_WINDOW);
 
         long worstDelta = 0L;
         Duration worstInterval = Duration.ZERO;

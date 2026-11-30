@@ -4,6 +4,7 @@ import ru.trafficmarkering.dto.transfer.TransferRejectRequestDTO;
 import ru.trafficmarkering.dto.transfer.TransferSentRequestDTO;
 import ru.trafficmarkering.dto.wallet.OperationDetailDTO;
 import ru.trafficmarkering.dto.wallet.OperationRowDTO;
+import ru.trafficmarkering.dto.wallet.TopUpConfirmRequestDTO;
 import ru.trafficmarkering.dto.wallet.TopUpCreateRequestDTO;
 import ru.trafficmarkering.dto.wallet.TopUpPaidRequestDTO;
 import ru.trafficmarkering.dto.wallet.WalletOperationRequestDTO;
@@ -24,11 +25,13 @@ public interface TransferService {
 
     List<OperationRowDTO> topUps();
 
-    OperationDetailDTO confirmTopUp(String publicId);
+    OperationDetailDTO confirmTopUp(String publicId, TopUpConfirmRequestDTO request);
 
     OperationDetailDTO withdraw(Long userId, WalletOperationRequestDTO request);
 
     List<OperationRowDTO> payouts();
+
+    OperationDetailDTO takePayout(String publicId);
 
     OperationDetailDTO markPayoutSent(String publicId, TransferSentRequestDTO request);
 

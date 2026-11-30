@@ -18,8 +18,11 @@ import ru.trafficmarkering.dto.file.PresignUploadRequestDTO;
 import ru.trafficmarkering.dto.file.PresignUploadResponseDTO;
 import ru.trafficmarkering.service.storage.FileStorage;
 
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 @RestController
@@ -41,9 +44,29 @@ public class FileController {
     private static final Set<String> ALLOWED_PLACEMENT_PROOF_TYPES = Set.of(
             "image/jpeg", "image/png", "image/webp", "image/heic", "image/heif",
             "video/mp4", "video/quicktime", "video/webm");
-    private static final Set<String> SCRIPTABLE_MATERIAL_TYPES = Set.of(
-            "text/html", "application/xhtml+xml", "image/svg+xml",
-            "text/javascript", "application/javascript", "application/x-javascript");
+    /**
+     * Материалы открывают креаторы, поэтому — только то, что браузер не исполнит как страницу:
+     * документы, таблицы, презентации, архивы, шрифты, картинки (кроме SVG), видео и аудио. Остальное — в архив.
+     * Типы — как их на самом деле отдают браузеры: Safari шлёт .rtf как text/rtf и .gz как application/x-gzip,
+     * Linux — tar.gz как application/x-compressed-tar. Отдача и так безопасна (inline — только по расширению
+     * с подменой типа, остальное — attachment), здесь отсекаем лишь разметку и скрипты.
+     */
+    private static final Set<String> ALLOWED_MATERIAL_TYPES = Set.of(
+            "application/pdf", "text/plain", "text/csv", "text/markdown", "application/rtf", "text/rtf",
+            "application/msword", "application/json", "application/epub+zip",
+            "application/zip", "application/x-zip-compressed", "application/x-zip",
+            "application/x-rar-compressed", "application/vnd.rar", "application/x-rar",
+            "application/x-7z-compressed", "application/gzip", "application/x-gzip", "application/x-tar",
+            "application/x-gtar", "application/x-compressed-tar", "application/x-compressed",
+            "application/x-bzip2", "application/x-xz",
+            "application/postscript", "application/illustrator", "application/x-photoshop", "application/octet-stream");
+    private static final List<String> ALLOWED_MATERIAL_PREFIXES = List.of(
+            "application/vnd.openxmlformats-officedocument.", "application/vnd.oasis.opendocument.",
+            "application/vnd.ms-", "application/vnd.apple.", "application/x-iwork-", "application/vnd.adobe.",
+            "font/", "application/x-font-", "application/font-",
+            "image/", "video/", "audio/");
+    /** type/subtype из символов токена RFC 7231 — без запятых и пробелов, на которых браузер прочитал бы второй тип */
+    private static final Pattern MEDIA_TYPE = Pattern.compile("[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*");
 
     private final FileStorage fileStorage;
 
@@ -54,12 +77,13 @@ public class FileController {
     @PostMapping("/campaign-photo/presign")
     public ResponseEntity<PresignUploadResponseDTO> presignCampaignPhoto(
             @Valid @RequestBody PresignUploadRequestDTO request) {
-        if (!ALLOWED_IMAGE_TYPES.contains(request.getContentType())) {
+        String type = mediaType(request.getContentType());
+        if (!ALLOWED_IMAGE_TYPES.contains(type)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Можно загрузить только изображение: JPEG, PNG, WebP или GIF");
         }
         FileStorage.PresignedUpload presigned = fileStorage.presignUpload(
-                request.getFilename(), request.getContentType(), CAMPAIGN_PHOTO_PREFIX);
+                request.getFilename(), type, CAMPAIGN_PHOTO_PREFIX);
         return ResponseEntity.ok(new PresignUploadResponseDTO(presigned.uploadUrl(), presigned.key()));
     }
 
@@ -70,12 +94,13 @@ public class FileController {
     @PostMapping("/transfer-proof/presign")
     public ResponseEntity<PresignUploadResponseDTO> presignTransferProof(
             @Valid @RequestBody PresignUploadRequestDTO request) {
-        if (!ALLOWED_PROOF_TYPES.contains(request.getContentType())) {
+        String type = mediaType(request.getContentType());
+        if (!ALLOWED_PROOF_TYPES.contains(type)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Можно загрузить изображение (JPEG, PNG, WebP, GIF) или PDF");
         }
         FileStorage.PresignedUpload presigned = fileStorage.presignUpload(
-                request.getFilename(), request.getContentType(), TRANSFER_PROOF_PREFIX);
+                request.getFilename(), type, TRANSFER_PROOF_PREFIX);
         return ResponseEntity.ok(new PresignUploadResponseDTO(presigned.uploadUrl(), presigned.key()));
     }
 
@@ -87,12 +112,13 @@ public class FileController {
     @PostMapping("/placement-proof/presign")
     public ResponseEntity<PresignUploadResponseDTO> presignPlacementProof(
             @Valid @RequestBody PresignUploadRequestDTO request) {
-        if (!ALLOWED_PLACEMENT_PROOF_TYPES.contains(request.getContentType().toLowerCase())) {
+        String type = mediaType(request.getContentType());
+        if (!ALLOWED_PLACEMENT_PROOF_TYPES.contains(type)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Можно загрузить скриншот (JPEG, PNG, WebP, HEIC) или запись экрана (MP4, MOV, WebM)");
         }
         FileStorage.PresignedUpload presigned = fileStorage.presignUpload(
-                request.getFilename(), request.getContentType(), PLACEMENT_PROOF_PREFIX);
+                request.getFilename(), type, PLACEMENT_PROOF_PREFIX);
         return ResponseEntity.ok(new PresignUploadResponseDTO(presigned.uploadUrl(), presigned.key()));
     }
 
@@ -103,13 +129,36 @@ public class FileController {
     @PostMapping("/campaign-material/presign")
     public ResponseEntity<PresignUploadResponseDTO> presignCampaignMaterial(
             @Valid @RequestBody PresignUploadRequestDTO request) {
-        if (SCRIPTABLE_MATERIAL_TYPES.contains(request.getContentType().toLowerCase())) {
+        String type = mediaType(request.getContentType());
+        if (!allowedMaterial(type)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "Страницы, скрипты и SVG в материалы не принимаются — заархивируйте их");
+                    "Такой файл в материалы не принимается. Страницы, скрипты, SVG и редкие форматы заархивируйте в ZIP");
         }
         FileStorage.PresignedUpload presigned = fileStorage.presignUpload(
-                request.getFilename(), request.getContentType(), CAMPAIGN_MATERIAL_PREFIX);
+                request.getFilename(), type, CAMPAIGN_MATERIAL_PREFIX);
         return ResponseEntity.ok(new PresignUploadResponseDTO(presigned.uploadUrl(), presigned.key()));
+    }
+
+    /**
+     * Тип без параметров и в нижнем регистре: «text/html; charset=utf-8» — это text/html.
+     * Подписываем ровно его, поэтому в хранилище объект ляжет с тем типом, который проверили.
+     */
+    static String mediaType(String contentType) {
+        String type = contentType.split(";", 2)[0].strip().toLowerCase(Locale.ROOT);
+        if (!MEDIA_TYPE.matcher(type).matches()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Некорректный тип файла");
+        }
+        return type;
+    }
+
+    static boolean allowedMaterial(String type) {
+        if (ALLOWED_MATERIAL_TYPES.contains(type)) {
+            return true;
+        }
+        // SVG и любой «+xml» браузер откроет как документ и исполнит в нём скрипт — даже под image/ или vnd.*
+        boolean markup = type.endsWith("+xml") || type.endsWith("/xml") || type.contains("svg")
+                || type.contains("html") || type.contains("javascript") || type.contains("ecmascript");
+        return !markup && ALLOWED_MATERIAL_PREFIXES.stream().anyMatch(type::startsWith);
     }
 
     @ExceptionHandler(ResponseStatusException.class)

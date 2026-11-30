@@ -11,6 +11,7 @@ import lombok.Builder;
 import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
+import org.hibernate.annotations.DynamicUpdate;
 
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -18,8 +19,11 @@ import java.time.ZoneOffset;
 /**
  * Менеджер модерации в Telegram. Супер-админ добавляет его по нику, менеджер заходит в бота
  * модерации и сам выбирает часовой пояс и часы, в которые ему приходят заявки.
+ * Строку правят параллельно бот, диспетчер и админка — UPDATE пишет только изменённые колонки,
+ * иначе, например, решение менеджера вернуло бы enabled, который админ только что выключил.
  */
 @Entity
+@DynamicUpdate
 @Table(name = "moderator")
 @Getter
 @Setter

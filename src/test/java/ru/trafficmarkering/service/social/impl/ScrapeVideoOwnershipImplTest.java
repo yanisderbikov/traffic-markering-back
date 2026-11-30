@@ -23,6 +23,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -32,10 +33,14 @@ class ScrapeVideoOwnershipImplTest {
 
     private final ScrapeCreatorsApi api = mock(ScrapeCreatorsApi.class);
     private final GetterSocialAccount getterSocialAccount = mock(GetterSocialAccount.class);
+    private final OAuthVideoOwnership oAuthVideoOwnership = mock(OAuthVideoOwnership.class);
     private final User creator = User.builder().id(2L).role(Role.CREATOR).build();
+    private final VerificationRateLimiter rateLimiter =
+            new VerificationRateLimiter(VerificationRateLimiter.DEFAULT_DAILY_TOTAL);
 
     private ScrapeVideoOwnershipImpl ownership(boolean scrape) {
-        return new ScrapeVideoOwnershipImpl(new SocialIntegration(scrape), api, getterSocialAccount);
+        return new ScrapeVideoOwnershipImpl(new SocialIntegration(scrape), api, getterSocialAccount,
+                oAuthVideoOwnership, rateLimiter);
     }
 
     @BeforeEach
@@ -91,10 +96,58 @@ class ScrapeVideoOwnershipImplTest {
                 });
     }
 
+    /** Расчёт по снимку с произвольными ссылками: скрипт упирается в 429 до ScrapeCreators и кредиты не выжигает. */
     @Test
-    void oauthModeSkipsCheck() {
+    void tooManyVideoChecksAreRejectedBeforeScrapeCreators() {
+        when(api.video(Platform.INSTAGRAM, URL))
+                .thenReturn(new ScrapeVideo("999", "famous", 10L, null, null, null, null, null));
+        for (int i = 0; i < VerificationRateLimiter.Kind.VIDEO.perMinute; i++) {
+            assertThatThrownBy(() -> ownership(true).requireOwnedBy(creator, Platform.INSTAGRAM, URL))
+                    .isInstanceOfSatisfying(ResponseStatusException.class,
+                            e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
+        }
+
+        assertThatThrownBy(() -> ownership(true).requireOwnedBy(creator, Platform.INSTAGRAM, URL))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS));
+        verify(api, times(VerificationRateLimiter.Kind.VIDEO.perMinute)).video(any(), any());
+    }
+
+    @Test
+    void oauthModeChecksThroughPlatformApiInsteadOfScrapeCreators() {
         ownership(false).requireOwnedBy(creator, Platform.INSTAGRAM, URL);
 
         verify(api, never()).video(any(), any());
+        verify(oAuthVideoOwnership).requireOwnedBy(creator, Platform.INSTAGRAM, URL);
+    }
+
+    @Test
+    void oauthYoutubeCheckIsRateLimitedOtherPlatformsAreNot() {
+        String shorts = "https://www.youtube.com/shorts/abcdefghijk";
+        int perMinute = VerificationRateLimiter.Kind.VIDEO.perMinute;
+        for (int i = 0; i < perMinute; i++) {
+            ownership(false).requireOwnedBy(creator, Platform.YOUTUBE_SHORTS, shorts);
+        }
+        assertThatThrownBy(() -> ownership(false).requireOwnedBy(creator, Platform.YOUTUBE_SHORTS, shorts))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS));
+        // Квота YouTube тратится только на допущенные проверки
+        verify(oAuthVideoOwnership, times(perMinute)).requireOwnedBy(creator, Platform.YOUTUBE_SHORTS, shorts);
+
+        // TikTok и Instagram в OAuth-режиме в сеть при проверке не ходят — лимит их не трогает
+        for (int i = 0; i < perMinute + 5; i++) {
+            ownership(false).requireOwnedBy(creator, Platform.INSTAGRAM, URL);
+        }
+        verify(oAuthVideoOwnership, times(perMinute + 5)).requireOwnedBy(creator, Platform.INSTAGRAM, URL);
+    }
+
+    @Test
+    void scrapeModeDoesNotUseOAuthCheck() {
+        when(api.video(Platform.INSTAGRAM, URL))
+                .thenReturn(new ScrapeVideo("111", "first", 10L, null, null, null, null, null));
+
+        ownership(true).requireOwnedBy(creator, Platform.INSTAGRAM, URL);
+
+        verify(oAuthVideoOwnership, never()).requireOwnedBy(any(), any(), any());
     }
 }

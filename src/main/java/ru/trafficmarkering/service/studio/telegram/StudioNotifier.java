@@ -18,6 +18,8 @@ import ru.trafficmarkering.service.studio.StudioStorage;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 
 import static ru.trafficmarkering.service.studio.telegram.TelegramClient.button;
@@ -204,13 +206,25 @@ public class StudioNotifier {
         }
     }
 
+    /** Ссылка в сообщении не обновляется, поэтому живёт, пока хранится файл; минимум — на случай хвоста срока */
+    static final Duration MIN_LINK_TTL = Duration.ofMinutes(10);
+
+    /** Сколько ещё хранится готовый ролик: от завершения задачи, а не от момента отправки */
+    Duration remaining(StudioJob job) {
+        Duration ttl = Duration.ofHours(properties.getResultTtlHours());
+        return job.getFinishedAt() == null ? ttl : Duration.between(Instant.now(), job.getFinishedAt().plus(ttl));
+    }
+
     private void deliver(StudioJob job, long chatId, Long replyTo, Path file) {
         StudioSettings settings = studio.settingsOf(job);
         String name = StudioService.downloadName(job, settings);
-        String url = fileStorage.presignedUrl(job.getResultKey(), name, false);
+        Duration remaining = remaining(job);
+        String url = fileStorage.presignedUrl(job.getResultKey(), name, false,
+                remaining.compareTo(MIN_LINK_TTL) < 0 ? MIN_LINK_TTL : remaining);
+        long hours = Math.max(1, (remaining.toMinutes() + 59) / 60);
         String caption = "Готово: <b>" + escape(job.getFilename()) + "</b>"
                 + (job.getPreset() != null ? "\nФон: " + escape(StudioSettings.PRESET_NAMES.get(job.getPreset())) : "")
-                + "\nФайл хранится " + properties.getResultTtlHours() + " ч.";
+                + "\nФайл хранится ещё " + hours + " ч.";
         Object markup = keyboard(List.of(List.of(urlButton("Скачать MP4", url))));
         long size = job.getResultSize() == null ? Long.MAX_VALUE : job.getResultSize();
         if (file != null && size <= properties.telegramOutgoingLimit()) {
@@ -221,7 +235,7 @@ public class StudioNotifier {
                 log.info("Видео-студия: Telegram не принял файл {}: {}", job.getId(), e.getMessage());
             }
         }
-        client.sendMessage(chatId, caption + "\nTelegram не принимает такой большой файл — скачайте по ссылке (действует час).",
+        client.sendMessage(chatId, caption + "\nTelegram не принимает такой большой файл — скачайте по кнопке ниже.",
                 markup, replyTo);
     }
 }

@@ -13,6 +13,7 @@ import ru.trafficmarkering.dto.auth.AuthResponseDTO;
 import ru.trafficmarkering.dto.auth.TelegramAuthPollDTO;
 import ru.trafficmarkering.dto.auth.TelegramAuthStartDTO;
 import ru.trafficmarkering.dto.auth.TelegramWebAppDTO;
+import ru.trafficmarkering.dto.notify.NotificationPayload;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.auth.TelegramAuth;
@@ -20,6 +21,7 @@ import ru.trafficmarkering.model.auth.TelegramAuthOrigin;
 import ru.trafficmarkering.model.auth.TelegramAuthStatus;
 import ru.trafficmarkering.model.profile.CreatorProfile;
 import ru.trafficmarkering.model.profile.CustomerProfile;
+import ru.trafficmarkering.model.studio.StudioProfile;
 import ru.trafficmarkering.repository.GetterCreatorProfile;
 import ru.trafficmarkering.repository.GetterCustomerProfile;
 import ru.trafficmarkering.repository.SaverCreatorProfile;
@@ -27,8 +29,10 @@ import ru.trafficmarkering.repository.SaverCustomerProfile;
 import ru.trafficmarkering.repository.TelegramAuthRepository;
 import ru.trafficmarkering.repository.UserRepository;
 import ru.trafficmarkering.service.auth.JwtTokenService;
+import ru.trafficmarkering.service.notify.BroadcastService;
 import ru.trafficmarkering.service.partner.PartnerService;
 import ru.trafficmarkering.service.studio.telegram.StudioBotInfo;
+import ru.trafficmarkering.service.task.TaskAdder;
 import ru.trafficmarkering.service.user.AccountProvisioningService;
 
 import java.nio.charset.StandardCharsets;
@@ -111,6 +115,7 @@ public class TelegramAuthService {
     private final SaverCustomerProfile customerProfileSaver;
     private final StudioBotInfo botInfo;
     private final ApplicationEventPublisher events;
+    private final TaskAdder tasks;
     @Value("${studio.site-url}")
     private String siteUrl;
 
@@ -173,21 +178,60 @@ public class TelegramAuthService {
         return new TelegramAuthPollDTO("DONE", issue(user), telegramLabel(auth));
     }
 
-    /** После входа по почте привязывает Telegram, подтверждённый в боте */
+    /**
+     * После входа по почте привязывает Telegram, подтверждённый в боте.
+     * Секрет мог прийти по чужой ссылке, поэтому уже привязанный Telegram здесь не заменяется,
+     * а владельцу почты уходит письмо о новой привязке.
+     */
     @Transactional
     public String attach(String secret, User user) {
         TelegramAuth auth = auths.lockBySecretHash(hash(secret))
                 .filter(a -> a.getStatus() == TelegramAuthStatus.CONFIRMED && a.getUserId() == null && !a.expired())
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.GONE,
                         "Ссылка из Telegram устарела — привяжите его в профиле."));
+        Long current = identity.linkOf(user.getId()).map(StudioProfile::getTelegramId).orElse(null);
+        // Иначе по чужой ссылке вход в учётку молча переехал бы к Telegram того, кто её прислал
+        if (current != null && !current.equals(auth.getTelegramId())) {
+            // Сайт может не показать ответ: о том, что привязки не будет, бот скажет тому, кто нажимал «У меня есть аккаунт»
+            events.publishEvent(new TelegramAttachRejectedEvent(auth.getTelegramId()));
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "К аккаунту уже привязан другой Telegram — сначала отвяжите его в профиле.");
+        }
         identity.attach(user, auth.getTelegramId(), auth.getTelegramUsername());
         auth.setUserId(user.getId());
         auth.setStatus(TelegramAuthStatus.DONE);
         auths.save(auth);
+        if (current == null) {
+            notifyOwner(user, auth);
+        }
         events.publishEvent(new TelegramLinkedEvent(auth.getTelegramId(), user.getName(),
                 TelegramIdentity.telegramOnly(user) ? null : user.getUsername(),
                 ru.trafficmarkering.service.studio.StudioService.allowed(user)));
         return telegramLabel(auth);
+    }
+
+    /**
+     * Письмо на почту учётки: TelegramLinkedEvent уходит в только что привязанный Telegram,
+     * а если привязал не владелец, узнать об этом владелец может только из почты.
+     * Таска ставится в той же транзакции, что и привязка: откатится привязка — письма не будет.
+     */
+    private void notifyOwner(User user, TelegramAuth auth) {
+        String email = BroadcastService.emailOf(user.getUsername());
+        if (email == null) {
+            return;
+        }
+        // Имя в Telegram задаёт кто угодно (хоть «Offer Support»), поэтому без ника показываем ещё и id
+        String telegram = auth.getTelegramUsername() != null ? "@" + auth.getTelegramUsername()
+                : "«" + trim(auth.getTelegramName(), 64) + "» (id " + auth.getTelegramId() + ")";
+        tasks.addTask(NotificationPayload.builder()
+                .email(email)
+                .title("К аккаунту привязан Telegram")
+                .text("К вашему аккаунту Offer (" + email + ") привязан Telegram " + telegram + ". "
+                        + "Через него теперь можно входить без почты и кода.\n\n"
+                        + "Если это были не вы — сразу отвяжите этот Telegram в профиле.")
+                .buttonText("Открыть профиль")
+                .buttonUrl("/app/profile")
+                .build());
     }
 
     // ───────────────────────── мини-приложение ─────────────────────────
@@ -242,9 +286,13 @@ public class TelegramAuthService {
         }
         remember(auth, tg);
         auths.save(auth);
+        // Устройство показываем и новичку: ссылку на регистрацию мог прислать тот, чей браузер получит токен.
+        // Роль нужна и при входе: по ней бот называет кнопку, которую нажимали на сайте
         return identity.userOf(tg.id())
-                .map(user -> new BotStep(Step.CONFIRM_LOGIN, auth.getId(), user, null, null, auth.getClientInfo()))
-                .orElseGet(() -> new BotStep(Step.CHOOSE_ACCOUNT, auth.getId(), null, auth.getRole(), null, null));
+                .map(user -> new BotStep(Step.CONFIRM_LOGIN, auth.getId(), user, auth.getRole(), null,
+                        auth.getClientInfo()))
+                .orElseGet(() -> new BotStep(Step.CHOOSE_ACCOUNT, auth.getId(), null, auth.getRole(), null,
+                        auth.getClientInfo()));
     }
 
     /**
@@ -296,7 +344,8 @@ public class TelegramAuthService {
             case "ok" -> {
                 if (linked.isEmpty()) {
                     auths.save(auth);
-                    return new BotStep(Step.CHOOSE_ACCOUNT, auth.getId(), null, auth.getRole(), null, null);
+                    return new BotStep(Step.CHOOSE_ACCOUNT, auth.getId(), null, auth.getRole(), null,
+                            auth.getClientInfo());
                 }
                 return finish(auth, linked.get());
             }

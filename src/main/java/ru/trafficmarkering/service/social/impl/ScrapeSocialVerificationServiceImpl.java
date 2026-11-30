@@ -2,6 +2,9 @@ package ru.trafficmarkering.service.social.impl;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.log4j.Log4j2;
+import org.hibernate.JDBCException;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -24,6 +27,7 @@ import ru.trafficmarkering.service.social.SocialIntegration;
 import ru.trafficmarkering.service.social.SocialPlatforms;
 import ru.trafficmarkering.service.social.SocialVerificationService;
 
+import java.sql.SQLException;
 import java.time.Instant;
 import java.util.Optional;
 
@@ -32,12 +36,15 @@ import java.util.Optional;
 @Log4j2
 class ScrapeSocialVerificationServiceImpl implements SocialVerificationService {
 
+    private static final String UNIQUE_VIOLATION = "23505";
+
     private final SocialIntegration socialIntegration;
     private final ScrapeCreatorsApi scrapeCreatorsApi;
     private final CurrentUserService currentUserService;
     private final GetterSocialAccount getterSocialAccount;
     private final SaverSocialAccount saverSocialAccount;
     private final VerificationCodes verificationCodes;
+    private final VerificationRateLimiter rateLimiter;
 
     @Override
     public SocialVerificationDTO start(String platformSlug, String account) {
@@ -45,6 +52,7 @@ class ScrapeSocialVerificationServiceImpl implements SocialVerificationService {
         User user = currentUserService.require(Role.CREATOR);
         Platform platform = SocialPlatforms.require(platformSlug);
         ProfileRef ref = requireRef(platform, account);
+        rateLimiter.acquireProfileCheck(user.getId());
         ScrapeProfile profile = lookup(platform, ref);
         Optional<SocialAccount> existing = requireLinkable(platform, ref, profile, user);
 
@@ -70,6 +78,7 @@ class ScrapeSocialVerificationServiceImpl implements SocialVerificationService {
         User user = currentUserService.require(Role.CREATOR);
         Platform platform = SocialPlatforms.require(platformSlug);
         ProfileRef ref = requireRef(platform, account);
+        rateLimiter.acquireProfileCheck(user.getId());
         ScrapeProfile profile = lookup(platform, ref);
         Optional<SocialAccount> existing = requireLinkable(platform, ref, profile, user);
 
@@ -99,10 +108,58 @@ class ScrapeSocialVerificationServiceImpl implements SocialVerificationService {
         linked.setStatus(SocialAccountStatus.ACTIVE);
         linked.setLastSyncedAt(Instant.now());
 
-        SocialAccount saved = saverSocialAccount.save(linked);
+        SocialAccount saved;
+        try {
+            saved = saverSocialAccount.save(linked);
+        } catch (DataIntegrityViolationException e) {
+            if (!uniqueViolation(e)) {
+                // Слишком длинное имя или аватар, NOT NULL, CHECK — это не гонка, а ошибка, которую надо видеть в логах
+                log.error("Не удалось сохранить привязку аккаунта {} ({}) креатора {}",
+                        profile.externalId(), platform, user.getId(), e);
+                throw e;
+            }
+            return linkedConcurrently(platform, profile.externalId(), user, e);
+        }
         log.info("Креатор {} подтвердил кодом аккаунт {} ({}) на площадке {}",
                 user.getId(), saved.getExternalId(), saved.getUsername(), platform);
         return SocialAccountDTO.from(saved);
+    }
+
+    /**
+     * Двойной клик «Подтвердить»: оба запроса не нашли аккаунт, второй упёрся в уникальность.
+     * Аккаунт уже привязан первым запросом — отдаём его, а не 500.
+     */
+    private SocialAccountDTO linkedConcurrently(Platform platform, String externalId, User user,
+                                                DataIntegrityViolationException error) {
+        log.warn("Аккаунт {} ({}) уже привязан параллельным запросом, креатор {}: {}",
+                externalId, platform, user.getId(), error.getMostSpecificCause().getMessage());
+        Optional<SocialAccount> found = getterSocialAccount.getByPlatformAndExternalId(platform, externalId);
+        if (found.isEmpty()) {
+            // Уникальность нарушена, а аккаунта нет: это не двойной клик, отдаём исходную ошибку
+            log.error("После нарушения уникальности аккаунт {} ({}) не найден", externalId, platform, error);
+            throw error;
+        }
+        SocialAccount existing = found.get();
+        if (!existing.getUser().getId().equals(user.getId())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Этот аккаунт уже привязан к другому креатору");
+        }
+        return SocialAccountDTO.from(existing);
+    }
+
+    /** Нарушение уникальности (23505), а не длина поля, NOT NULL или CHECK, которые Spring тоже отдаёт этим типом. */
+    private static boolean uniqueViolation(DataIntegrityViolationException error) {
+        if (error instanceof DuplicateKeyException) {
+            return true;
+        }
+        for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException sql && UNIQUE_VIOLATION.equals(sql.getSQLState())) {
+                return true;
+            }
+            if (cause instanceof JDBCException jdbc && UNIQUE_VIOLATION.equals(jdbc.getSQLState())) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void requireEnabled() {

@@ -14,6 +14,7 @@ import ru.trafficmarkering.dto.campaign.CampaignMaterialRequestDTO;
 import ru.trafficmarkering.dto.campaign.CampaignStatusUpdateRequestDTO;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.application.Application;
+import ru.trafficmarkering.model.application.ApplicationStatus;
 import ru.trafficmarkering.model.application.Platform;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.campaign.CampaignMaterial;
@@ -56,6 +57,10 @@ import java.util.stream.Collectors;
 @Service
 @RequiredArgsConstructor
 class CampaignServiceImpl implements CampaignService {
+
+    /** Поданные и не отклонённые ролики: их оплата уже посчитана по текущим условиям объявления */
+    private static final Set<ApplicationStatus> SUBMITTED =
+            EnumSet.of(ApplicationStatus.PENDING, ApplicationStatus.APPROVED, ApplicationStatus.COMPLETED);
 
     private final GetterCampaign getterCampaign;
     private final GetterCampaignTopic getterCampaignTopic;
@@ -134,9 +139,12 @@ class CampaignServiceImpl implements CampaignService {
     public CampaignDTO update(UUID id, CampaignCreateUpdateRequestDTO request) {
         Campaign campaign = requireAccessible(id);
         long previousBudget = budgetOf(campaign);
-        requireBudgetCoversSpent(campaign, request.getBudgetKopecks());
+        List<Application> applications = getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId());
+        requireBudgetCoversSpent(campaign, applications, request.getBudgetKopecks());
         requirePromoTermsKept(campaign, request);
+        Long minPaidViews = requirePayTermsNotTightened(campaign, applications, request);
         apply(campaign, request);
+        campaign.setMinPaidViews(minPaidViews);
         if (request.getStatus() != null) {
             requireNotBackToDraft(campaign, request.getStatus());
             campaign.setStatus(request.getStatus());
@@ -155,8 +163,11 @@ class CampaignServiceImpl implements CampaignService {
         requireNotBackToDraft(campaign, request.getStatus());
         boolean leavesDraft = campaign.getStatus() == CampaignStatus.DRAFT
                 && request.getStatus() != CampaignStatus.DRAFT;
+        // Снятие с паузы проверяем как запуск: на паузе бюджет могли опустить ниже минимального
+        boolean launches = request.getStatus() == CampaignStatus.ACTIVE
+                && campaign.getStatus() != CampaignStatus.ACTIVE;
         campaign.setStatus(request.getStatus());
-        if (leavesDraft) {
+        if (leavesDraft || launches) {
             requireFilledOutsideDraft(campaign);
         }
         Campaign saved = saverCampaign.save(campaign);
@@ -246,7 +257,7 @@ class CampaignServiceImpl implements CampaignService {
     }
 
     /**
-     * Ставки по тематикам роликов. У взявших оффер ставка зафиксирована при подаче, поэтому тематики можно
+     * Ставки по тематикам роликов. У поданных роликов ставка зафиксирована при подаче, поэтому тематики можно
      * править и у работающего объявления. Общая ставка становится наибольшей — её видно на доске как «до».
      */
     private void applyContentRates(Campaign campaign, List<CampaignContentRateDTO> requested) {
@@ -315,7 +326,7 @@ class CampaignServiceImpl implements CampaignService {
 
     /**
      * Ссылку, промокод и способ оплаты нельзя молча поменять тем, кто уже взял оффер: они разместили
-     * прежние, а работы посчитаны по прежним правилам. Ставки менять можно — у взявших оффер они зафиксированы.
+     * прежние, а работы посчитаны по прежним правилам. Ставки менять можно — у поданных роликов они зафиксированы.
      */
     private void requirePromoTermsKept(Campaign campaign, CampaignCreateUpdateRequestDTO request) {
         if (getterApplication.countByCampaignId(campaign.getId()) == 0) {
@@ -335,6 +346,99 @@ class CampaignServiceImpl implements CampaignService {
                     "Оффер уже взяли креаторы и разместили прежние ссылку и промокод — их не поменять. "
                             + "Если они перестали работать, поставьте объявление на паузу и запустите новое");
         }
+    }
+
+    /**
+     * Порог просмотров, потолок за ролик, регион и порог вывода не зафиксированы в отклике — пересчёт и зачисление
+     * читают их из объявления. Ужесточи их заказчик у поданных роликов, он задним числом срезал бы оплату уже
+     * опубликованной рекламы или придержал бы её в объявлении: пока ничего не зачислено, одобренный ролик ещё можно
+     * отклонить. Смягчать можно: креаторы от этого только выигрывают.
+     *
+     * @return порог оплачиваемых просмотров, который остаётся у объявления
+     */
+    private Long requirePayTermsNotTightened(Campaign campaign, List<Application> applications,
+                                             CampaignCreateUpdateRequestDTO request) {
+        boolean submitted = applications.stream().anyMatch(application -> SUBMITTED.contains(application.getStatus()));
+        if (!submitted) {
+            return request.getMinPaidViews();
+        }
+        List<String> tightened = new ArrayList<>();
+        Long minPaidViews = request.getMinPaidViews();
+        if (orZero(minPaidViews) > orZero(campaign.getMinPaidViews())) {
+            if (minPaidKeptInRubles(campaign, request)) {
+                // Порог не трогали — его «сдвинул» пересчёт рублей в просмотры: оставляем прежний
+                minPaidViews = campaign.getMinPaidViews();
+            } else {
+                tightened.add("порог оплачиваемых просмотров");
+            }
+        }
+        if (orZero(request.getMinPayoutKopecks()) > campaign.minPayout()) {
+            tightened.add("порог вывода");
+        }
+        if (campaign.paysBySnapshot()
+                && lowersCap(campaign.getMaxRewardPerVideoKopecks(), request.getMaxRewardPerVideoKopecks())) {
+            tightened.add("потолок вознаграждения за ролик");
+        }
+        ViewRegion region = request.getViewRegion() != null ? request.getViewRegion() : ViewRegion.WORLD;
+        if (region != campaign.viewRegion() && !region.isWorld()) {
+            tightened.add("регион просмотров");
+        }
+        if (!tightened.isEmpty()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "По объявлению уже поданы ролики — условия оплаты не ужесточить задним числом: "
+                            + String.join(", ", tightened) + ". Смягчить их можно, а для новых условий "
+                            + "запустите новое объявление");
+        }
+        return minPaidViews;
+    }
+
+    /**
+     * Фронт показывает порог в рублях — просмотры × общая ставка, округлённые до рубля, — а шлёт обратно просмотры,
+     * пересчитанные по ставке из формы. Порог, которого заказчик не трогал, от этого растёт: на округлении
+     * (715 просмотров по 700 ₽ → 501 ₽ → 716) и при смене ставки (500 ₽ по 350 ₽ — 1429, по 300 ₽ — 1667).
+     * Рост в пределах рубля от прежнего порога в деньгах — не правка порога. Сохранить его при этом нельзя:
+     * у поданных роликов ставка прежняя, и для них это был бы настоящий рост порога.
+     */
+    private static boolean minPaidKeptInRubles(Campaign campaign, CampaignCreateUpdateRequestDTO request) {
+        long views = orZero(campaign.getMinPaidViews());
+        long previousRate = orZero(campaign.getRatePerThousandKopecks());
+        long nextRate = requestedRate(request);
+        if (views <= 0 || previousRate <= 0 || nextRate <= 0) {
+            return false;
+        }
+        try {
+            // Прежний порог в деньгах округляем вверх до рубля: так всё равно, как именно округлил фронт
+            long thresholdKopecks = Math.multiplyExact(
+                    Math.ceilDiv(Math.multiplyExact(views, previousRate), 1000L * 100L), 100L);
+            long sameThresholdViews = Math.ceilDiv(Math.multiplyExact(thresholdKopecks, 1000L), nextRate);
+            return orZero(request.getMinPaidViews()) <= sameThresholdViews;
+        } catch (ArithmeticException overflow) {
+            // Таких порогов и ставок не бывает: сравниваем просмотры как есть
+            return false;
+        }
+    }
+
+    /** Общая ставка, которую получит объявление: при тематиках — наибольшая из них, как в applyContentRates. */
+    private static long requestedRate(CampaignCreateUpdateRequestDTO request) {
+        List<CampaignContentRateDTO> rates = request.getContentRates();
+        if (rates == null || rates.isEmpty()) {
+            return orZero(request.getRatePerThousandKopecks());
+        }
+        return rates.stream()
+                .map(CampaignContentRateDTO::ratePerThousandKopecks)
+                .filter(Objects::nonNull)
+                .mapToLong(Long::longValue)
+                .max()
+                .orElse(0L);
+    }
+
+    private static long orZero(Long value) {
+        return value != null ? value : 0L;
+    }
+
+    /** null — без потолка, поэтому появление потолка — тоже ужесточение. */
+    private static boolean lowersCap(Long previous, Long next) {
+        return next != null && (previous == null || next < previous);
     }
 
     private CampaignTopic topicOrNull(String code) {
@@ -377,6 +481,13 @@ class CampaignServiceImpl implements CampaignService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Не заполнено: " + String.join(", ", missing)
                             + ". Без этого объявление можно сохранить только черновиком");
+        }
+        // Минимум бюджета и доля порога — условия работы объявления. На паузе и после завершения заказчик
+        // забирает неизрасходованный остаток вплоть до начисленного, иначе он застревал бы в объявлении навсегда.
+        // Поднять порог вывода поданным роликам не даёт requirePayTermsNotTightened, а снятие с паузы снова
+        // проверяет и минимум, и долю порога
+        if (campaign.getStatus() != CampaignStatus.ACTIVE) {
+            return;
         }
         long minBudgetKopecks = campaignProperties.minBudgetKopecks();
         if (budgetOf(campaign) < minBudgetKopecks) {
@@ -464,8 +575,17 @@ class CampaignServiceImpl implements CampaignService {
         return EnumSet.copyOf(platforms);
     }
 
-    private void requireBudgetCoversSpent(Campaign campaign, Long budgetKopecks) {
-        long spent = campaign.getSpentKopecks() != null ? campaign.getSpentKopecks() : 0L;
+    /**
+     * Зачисленное креаторам сверяем и напрямую: у объявлений, где оно разошлось со spent до того, как пересчёт
+     * стал его учитывать, spent станет верным только после пересчёта, а он идёт уже после возврата остатка.
+     */
+    private void requireBudgetCoversSpent(Campaign campaign, List<Application> applications, Long budgetKopecks) {
+        long credited = applications.stream()
+                .map(Application::getCreditedKopecks)
+                .filter(Objects::nonNull)
+                .mapToLong(Long::longValue)
+                .sum();
+        long spent = Math.max(campaign.getSpentKopecks() != null ? campaign.getSpentKopecks() : 0L, credited);
         long budget = budgetKopecks != null ? budgetKopecks : 0L;
         if (budget < spent) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,

@@ -1,6 +1,7 @@
 package ru.trafficmarkering.service.campaign.impl;
 
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import ru.trafficmarkering.config.FraudProperties;
@@ -25,6 +26,7 @@ import java.util.UUID;
  * Отклики читаем через репозиторий, а не через ApplicationService: пересчёт зовётся
  * из самого сервиса откликов, и зависимость через сервис замкнулась бы в цикл.
  */
+@Slf4j
 @Service
 @RequiredArgsConstructor
 class CampaignAccrualServiceImpl implements CampaignAccrualService {
@@ -40,35 +42,32 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
     @Transactional
     public void recalculate(Campaign campaign) {
         long budget = campaign.getBudgetKopecks() != null ? campaign.getBudgetKopecks() : 0L;
-        long spent = 0L;
 
         List<Application> applications = getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId());
         Map<Long, TrustLevel> trust = creatorTrustService.levelsOf(
                 applications.stream().map(application -> application.getCreator().getId()).distinct().toList());
 
-        // Порядок важен: бюджет достаётся тем, кто откликнулся раньше
+        // Зачисленное уже в кошельках креаторов и обратно не списывается, поэтому занимает бюджет первым.
+        // Иначе отказ, вердикт антифрода или ранний по очереди отклик «освобождают» выплаченное,
+        // и его платят второй раз — другому креатору или возвратом заказчику
+        long spent = applications.stream().mapToLong(CampaignAccrualServiceImpl::credited).sum();
+        long free = Math.max(0L, budget - spent);
+
+        // Остаток раздаём по порядку: бюджет достаётся тем, кто откликнулся раньше
         for (Application application : applications) {
-            long accrued = 0L;
-            if (application.submittedBySnapshot()) {
-                // «Ссылка и промокод»: просмотры и ставки зафиксированы при подаче, надбавки без отказа занимают бюджет
-                if (application.isAccruable() && campaign.paysViews(application.billingViewsValue())) {
-                    long reward = SnapshotPayout.reward(application.billingViewsValue(), application.reservedRate(),
-                            campaign.getMaxRewardPerVideoKopecks());
-                    accrued = Math.min(reward, Math.max(0L, budget - spent));
-                    spent += accrued;
-                }
-            } else {
-                long views = payableViews(application, campaign,
-                        trust.getOrDefault(application.getCreator().getId(), TrustLevel.NEW));
-                // isAccruable учитывает и статус отклика, и вердикт антифрода: за накрутку не платим
-                if (application.isAccruable() && campaign.paysViews(views)) {
-                    accrued = PayoutCalculator.accrual(views, application.rateFor(campaign), budget - spent);
-                    spent += accrued;
-                }
-            }
-            // Неодобренным (PENDING, REJECTED) начисление обнуляем: отклик мог быть одобрен,
-            // а потом отклонён — старая сумма не должна висеть на нём и в бюджете
+            long credited = credited(application);
+            long due = due(application, campaign, trust);
+            long extra = Math.min(Math.max(0L, due - credited), free);
+            free -= extra;
+            spent += extra;
+            // Неодобренным (PENDING, REJECTED) начисление опускаем до зачисленного, обычно до нуля: отклик мог быть
+            // одобрен, а потом отклонён — незачисленная сумма не должна висеть на нём и в бюджете
+            long accrued = credited + extra;
             if (!Objects.equals(application.getAccruedKopecks(), accrued)) {
+                if (due < credited) {
+                    log.warn("Отклику {} зачислено {} коп., а причитается {} коп.: разницу креатор уже получил, "
+                            + "вернуть её можно только вручную", application.getId(), credited, due);
+                }
                 application.setAccruedKopecks(accrued);
                 saverApplication.save(application);
             }
@@ -82,6 +81,31 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
     @Transactional
     public void recalculate(UUID campaignId) {
         getterCampaign.getById(campaignId).ifPresent(this::recalculate);
+    }
+
+    /** Сколько отклик заработал без учёта остатка бюджета. */
+    private long due(Application application, Campaign campaign, Map<Long, TrustLevel> trust) {
+        // isAccruable учитывает и статус отклика, и вердикт антифрода: за накрутку не платим
+        if (!application.isAccruable()) {
+            return 0L;
+        }
+        if (application.submittedBySnapshot()) {
+            // «Ссылка и промокод»: просмотры и ставки зафиксированы при подаче, надбавки без отказа занимают бюджет
+            long views = application.billingViewsValue();
+            return campaign.paysViews(views)
+                    ? SnapshotPayout.reward(views, application.reservedRate(), campaign.getMaxRewardPerVideoKopecks())
+                    : 0L;
+        }
+        long views = payableViews(application, campaign,
+                trust.getOrDefault(application.getCreator().getId(), TrustLevel.NEW));
+        return campaign.paysViews(views)
+                ? PayoutCalculator.accrual(views, application.rateFor(campaign), Long.MAX_VALUE)
+                : 0L;
+    }
+
+    private static long credited(Application application) {
+        Long credited = application.getCreditedKopecks();
+        return credited != null ? Math.max(0L, credited) : 0L;
     }
 
     /** Новичкам и ограниченным креаторам оплачиваемые просмотры одного ролика режутся потолком. */

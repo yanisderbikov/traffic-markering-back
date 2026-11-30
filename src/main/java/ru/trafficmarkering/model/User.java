@@ -18,6 +18,7 @@ import lombok.NoArgsConstructor;
 import lombok.Setter;
 import lombok.ToString;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.DynamicUpdate;
 import ru.trafficmarkering.model.partner.Partner;
 
 import java.time.Instant;
@@ -26,7 +27,13 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.stream.Collectors;
 
+/**
+ * Учётная запись. Строку правят независимо друг от друга: пользователь — аватарку, суперадмин — роль и имя,
+ * вход — подтверждение почты. {@link DynamicUpdate} пишет в UPDATE только изменённые колонки: иначе смена
+ * аватарки, прочитанной до понижения ADMIN → CREATOR, вернула бы прежнюю роль.
+ */
 @Entity
+@DynamicUpdate
 @Table(name = "users")
 @Getter
 @Setter

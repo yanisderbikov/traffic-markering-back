@@ -81,8 +81,10 @@ public class WalletController {
     }
 
     @Operation(summary = "Отметить заявку на пополнение оплаченной",
-            description = "Только из PENDING: скриншоты или файлы перевода обязательны, номер транзакции — по желанию. "
-                    + "Заявка переходит в SENT и ждёт проверки финансиста",
+            description = "Только из PENDING: скриншоты или файлы перевода обязательны, номер транзакции — по желанию: "
+                    + "хеш TRON (64 символа 0–9, a–f) или ссылка tronscan, хранится только хеш. Заявка переходит "
+                    + "в SENT и ждёт проверки финансиста. 400 — txId не пустой, а хеша в нём нет; "
+                    + "409 — этот перевод уже приложен к другой оплаченной или зачисленной заявке того же заказчика",
             security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/top-ups/{publicId}/paid")
     public ResponseEntity<OperationDetailDTO> markTopUpPaid(@PathVariable("publicId") String publicId,

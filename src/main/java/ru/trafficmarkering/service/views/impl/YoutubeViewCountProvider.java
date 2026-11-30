@@ -28,11 +28,15 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Просмотры YouTube Shorts. Data API отдаёт общий счётчик, лайки, комментарии и дату
  * публикации по ключу приложения; Analytics API по OAuth-токену креатора — географию,
  * досмотры (engagedViews) и источники трафика: на них держится антифрод.
+ * Ключ приложения открывает статистику любого публичного ролика, поэтому учитываются
+ * только ролики с привязанных каналов креатора.
  */
 @Component
 @RequiredArgsConstructor
@@ -85,6 +89,14 @@ class YoutubeViewCountProvider implements ViewCountProvider {
         if (urlToId.isEmpty()) {
             return Map.of();
         }
+        Set<String> ownChannels = getterSocialAccount
+                .getAllActiveByUserIdAndPlatform(creatorId, Platform.YOUTUBE_SHORTS).stream()
+                .map(SocialAccount::getExternalId)
+                .collect(Collectors.toSet());
+        if (ownChannels.isEmpty()) {
+            log.debug("У креатора {} нет привязанного канала YouTube, пропускаем {} роликов", creatorId, urlToId.size());
+            return Map.of();
+        }
 
         Map<String, ViewCount> countsById = new HashMap<>();
         List<String> ids = new ArrayList<>(urlToId.values());
@@ -104,11 +116,18 @@ class YoutubeViewCountProvider implements ViewCountProvider {
                 @SuppressWarnings("unchecked")
                 Map<String, Object> video = (Map<String, Object>) item;
                 String videoId = JsonNode.text(video, "id");
+                Map<String, Object> snippet = JsonNode.object(video, "snippet");
+                String channelId = JsonNode.text(snippet, "channelId");
+                if (channelId == null || !ownChannels.contains(channelId)) {
+                    log.warn("Ролик YouTube {} креатора {} выложен с канала {}, который не привязан — просмотры не учитываем",
+                            videoId, creatorId, channelId);
+                    continue;
+                }
                 Map<String, Object> statistics = JsonNode.object(video, "statistics");
                 Long views = JsonNode.number(statistics, "viewCount");
                 if (videoId != null && views != null) {
                     VideoMetrics metrics = VideoMetrics.empty()
-                            .withPublishedAt(parseInstant(JsonNode.text(JsonNode.object(video, "snippet"), "publishedAt")))
+                            .withPublishedAt(parseInstant(JsonNode.text(snippet, "publishedAt")))
                             .withEngagement(JsonNode.number(statistics, "likeCount"),
                                     JsonNode.number(statistics, "commentCount"), null);
                     countsById.put(videoId, ViewCount.total(views).withMetrics(metrics));
@@ -150,14 +169,16 @@ class YoutubeViewCountProvider implements ViewCountProvider {
     private ViewCount enrich(String videoId, ViewCount count, String token) {
         ViewCount enriched = count;
         try {
-            enriched = ViewCount.withCountries(count.total(), countryViewsFor(token, videoId))
-                    .withMetrics(count.metrics());
+            Map<String, Long> countries = countryViewsFor(token, videoId);
+            if (countries != null) {
+                enriched = ViewCount.withCountries(count.total(), countries).withMetrics(count.metrics());
+            }
         } catch (Exception e) {
             log.warn("Не удалось получить географию просмотров YouTube для ролика {}: {}", videoId, e.getMessage());
         }
         VideoMetrics metrics = enriched.metrics();
         try {
-            metrics = retentionFor(token, videoId, metrics);
+            metrics = retentionFor(token, videoId, count.total(), metrics);
         } catch (Exception e) {
             log.warn("Не удалось получить удержание YouTube для ролика {}: {}", videoId, e.getMessage());
         }
@@ -169,6 +190,10 @@ class YoutubeViewCountProvider implements ViewCountProvider {
         return enriched.withMetrics(metrics);
     }
 
+    /**
+     * Пустой отчёт — Analytics ещё не посчитал свежий ролик (отстаёт на сутки-трое), а не ноль
+     * зрителей в каждой стране: география тогда неизвестна и не затирает уже снятую.
+     */
     private Map<String, Long> countryViewsFor(String token, String videoId) {
         String url = analyticsQuery(videoId)
                 .queryParam("metrics", "views")
@@ -177,7 +202,8 @@ class YoutubeViewCountProvider implements ViewCountProvider {
                 .queryParam("maxResults", MAX_COUNTRY_ROWS)
                 .encode()
                 .toUriString();
-        return parseDimensionRows(httpClient.getJson(url, token, NAME));
+        Map<String, Long> countries = parseDimensionRows(httpClient.getJson(url, token, NAME));
+        return countries.isEmpty() ? null : countries;
     }
 
     private Map<String, Long> trafficSourcesFor(String token, String videoId) {
@@ -190,7 +216,7 @@ class YoutubeViewCountProvider implements ViewCountProvider {
         return parseDimensionRows(httpClient.getJson(url, token, NAME));
     }
 
-    private VideoMetrics retentionFor(String token, String videoId, VideoMetrics metrics) {
+    private VideoMetrics retentionFor(String token, String videoId, long total, VideoMetrics metrics) {
         Map<String, Object> response;
         try {
             response = httpClient.getJson(retentionUrl(videoId, RETENTION_METRICS), token, NAME);
@@ -200,17 +226,40 @@ class YoutubeViewCountProvider implements ViewCountProvider {
         }
         Map<String, Number> values = parseMetricRow(response);
         Number engaged = values.get("engagedViews");
+        Number analyticsViews = values.get("views");
+        if (analyticsViews != null && analyticsViews.longValue() <= 0) {
+            // Analytics ещё не посчитал свежий ролик и отдал строку нулей: досмотр 0 % и 0 секунд —
+            // не данные, а лаг отчёта. Удержание неизвестно, антифрод по нему не судит
+            log.debug("Analytics ещё не посчитал ролик YouTube {}, удержание неизвестно", videoId);
+            return metrics;
+        }
         Number duration = values.get("averageViewDuration");
         Number percentage = values.get("averageViewPercentage");
         Number shares = values.get("shares");
         VideoMetrics result = metrics.withRetention(
-                engaged != null ? engaged.longValue() : null,
+                engagedAtTotal(engaged, analyticsViews, total),
                 duration != null ? duration.doubleValue() : null,
                 percentage != null ? percentage.doubleValue() : null);
         if (shares != null) {
             result = result.withEngagement(result.likes(), result.comments(), shares.longValue());
         }
         return result;
+    }
+
+    /**
+     * Антифрод делит досмотры на живой счётчик Data API, а Analytics отстаёт на сутки-трое:
+     * сырые engagedViews свежего ролика дают заниженную долю. Переносим долю досмотров
+     * из отчёта на текущий счётчик.
+     */
+    private static Long engagedAtTotal(Number engaged, Number analyticsViews, long total) {
+        if (engaged == null) {
+            return null;
+        }
+        if (analyticsViews == null) {
+            return engaged.longValue();
+        }
+        long scaled = Math.round((double) total * engaged.longValue() / analyticsViews.longValue());
+        return Math.min(total, scaled);
     }
 
     private String retentionUrl(String videoId, String metrics) {

@@ -18,5 +18,8 @@ public interface GetterWalletTransaction {
 
     List<WalletTransaction> getByType(WalletTransactionType type);
 
+    /** Страница журнала по фильтрам одним запросом, новые сверху; строк не больше {@code filter.limit()} */
+    List<WalletTransaction> search(WalletTransactionFilter filter);
+
     List<WalletTransaction> getAllWithDetails();
 }

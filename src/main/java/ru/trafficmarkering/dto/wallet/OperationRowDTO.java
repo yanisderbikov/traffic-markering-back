@@ -18,6 +18,9 @@ public record OperationRowDTO(
         @Schema(description = "Чей кошелёк") String ownerName,
         @Schema(description = "Откуда ушли деньги") FlowPointDTO source,
         @Schema(description = "Куда пришли деньги") FlowPointDTO destination,
+        @Schema(description = "Финансист, который взял заявку в работу, отправил или отклонил перевод; "
+                + "у выплаты в PENDING заполненное поле значит «в работе у …» — креатор её уже не отменит; "
+                + "null — никто") String processedByName,
         String createdAt
 ) {
     public static OperationRowDTO from(WalletTransaction transaction, Transfer transfer) {
@@ -37,6 +40,7 @@ public record OperationRowDTO(
                 owner != null ? owner.getName() : null,
                 flow.source(),
                 flow.destination(),
+                transfer != null && transfer.getProcessedBy() != null ? transfer.getProcessedBy().getName() : null,
                 transaction.getCreatedAt() != null ? transaction.getCreatedAt().toString() : null);
     }
 }

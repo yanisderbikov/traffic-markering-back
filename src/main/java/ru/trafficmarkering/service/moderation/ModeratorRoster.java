@@ -8,14 +8,13 @@ import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.config.ModerationProperties;
 import ru.trafficmarkering.dto.moderation.ModerationDecisionDTO;
 import ru.trafficmarkering.dto.moderation.ModeratorDTO;
-import ru.trafficmarkering.model.application.Application;
-import ru.trafficmarkering.repository.GetterApplication;
 import ru.trafficmarkering.dto.moderation.ModeratorsDTO;
 import ru.trafficmarkering.model.application.ApplicationStatus;
 import ru.trafficmarkering.model.moderation.ModerationAssignment;
 import ru.trafficmarkering.model.moderation.ModerationAssignment.Status;
 import ru.trafficmarkering.model.moderation.Moderator;
 import ru.trafficmarkering.repository.ModerationAssignmentRepository;
+import ru.trafficmarkering.repository.ModerationAssignmentRepository.DecidedApplication;
 import ru.trafficmarkering.repository.ModeratorRepository;
 
 import java.time.Duration;
@@ -27,9 +26,13 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.UUID;
+import java.util.function.Function;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 
 /**
  * Список менеджеров модерации. Супер-админ задаёт его никами Telegram; войти в бота может только тот,
@@ -47,12 +50,10 @@ public class ModeratorRoster {
     private final ModerationTelegram telegram;
     private final ModerationProperties properties;
     private final TransactionTemplate tx;
-    private final GetterApplication applications;
 
     public ModeratorRoster(ModeratorRepository moderators, ModerationAssignmentRepository assignments,
                            ModerationQueue queue, ModerationTelegram telegram, ModerationProperties properties,
-                           TransactionTemplate tx, GetterApplication applications) {
-        this.applications = applications;
+                           TransactionTemplate tx) {
         this.moderators = moderators;
         this.assignments = assignments;
         this.queue = queue;
@@ -185,16 +186,24 @@ public class ModeratorRoster {
     /**
      * Кто пишет боту: ищем по Telegram ID, первый раз — по нику из списка, и привязываем ID.
      * Ник, уже привязанный к другому Telegram ID, не подходит: так ник нельзя перехватить.
+     * Менеджер сменил ник, и админ заменил в списке старый на новый — старая строка выключена, но держит
+     * его Telegram ID; привязку переносим на строку с новым ником.
      */
     public Optional<Moderator> access(long telegramId, String username, String displayName, long chatId) {
         return tx.execute(status -> {
-            Optional<Moderator> found = moderators.findByTelegramId(telegramId);
+            Optional<Moderator> byId = moderators.findByTelegramId(telegramId);
+            Optional<Moderator> found = byId.filter(Moderator::isEnabled);
             if (found.isEmpty()) {
                 String normalized = normalize(username);
                 found = normalized == null ? Optional.empty() : moderators.findByUsername(normalized)
-                        .filter(moderator -> moderator.getTelegramId() == null);
+                        .filter(moderator -> moderator.isEnabled() && moderator.getTelegramId() == null);
+                if (found.isPresent() && byId.isPresent()) {
+                    byId.get().setTelegramId(null);
+                    byId.get().setChatId(null);
+                    // telegram_id уникален: старая строка должна отпустить его раньше, чем новая займёт
+                    moderators.flush();
+                }
             }
-            found = found.filter(Moderator::isEnabled);
             found.ifPresent(moderator -> {
                 moderator.setTelegramId(telegramId);
                 moderator.setChatId(chatId);
@@ -262,15 +271,19 @@ public class ModeratorRoster {
         String username = rawUsername == null || rawUsername.isBlank() ? null : normalize(rawUsername);
         List<ModerationAssignment> rows = username == null ? assignments.findClosed(Status.DECIDED, page)
                 : assignments.findClosedBy(Status.DECIDED, username, page);
+        // Ролики — одним запросом, а не по запросу на строку журнала (до 500 строк)
+        Set<UUID> ids = rows.stream().map(ModerationAssignment::getApplicationId).filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<UUID, DecidedApplication> byId = ids.isEmpty() ? Map.of() : assignments.findDecidedApplications(ids).stream()
+                .collect(Collectors.toMap(DecidedApplication::getId, Function.identity()));
         return rows.stream().map(row -> {
-            Application application = row.getApplicationId() == null ? null
-                    : applications.getById(row.getApplicationId()).orElse(null);
+            DecidedApplication application = row.getApplicationId() == null ? null : byId.get(row.getApplicationId());
             return new ModerationDecisionDTO(
                     row.getId(),
                     row.getApplicationId(),
                     row.getApplicationPublicId(),
-                    application != null ? application.getCampaign().getTitle() : null,
-                    application != null ? application.getCreator().getName() : null,
+                    application != null ? application.getCampaignTitle() : null,
+                    application != null ? application.getCreatorName() : null,
                     application != null ? application.getVideoUrl() : null,
                     application != null && application.getStatus() != null ? application.getStatus().name() : null,
                     row.getModerator().getUsername(),

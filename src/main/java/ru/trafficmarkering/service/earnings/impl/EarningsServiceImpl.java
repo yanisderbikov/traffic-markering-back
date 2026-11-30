@@ -8,18 +8,14 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.config.CommissionProperties;
-import ru.trafficmarkering.config.FraudProperties;
 import ru.trafficmarkering.dto.earnings.CreatorWalletDTO;
 import ru.trafficmarkering.dto.earnings.PayoutCreateRequestDTO;
+import ru.trafficmarkering.dto.wallet.AmountLimits;
 import ru.trafficmarkering.dto.wallet.OperationDetailDTO;
 import ru.trafficmarkering.dto.wallet.OperationRowDTO;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.application.Application;
-import ru.trafficmarkering.model.application.ApplicationViewSnapshot;
-import ru.trafficmarkering.model.campaign.Campaign;
-import ru.trafficmarkering.model.campaign.ViewRegion;
-import ru.trafficmarkering.model.fraud.FraudStatus;
 import ru.trafficmarkering.model.fraud.TrustLevel;
 import ru.trafficmarkering.model.wallet.Transfer;
 import ru.trafficmarkering.model.wallet.Wallet;
@@ -28,9 +24,7 @@ import ru.trafficmarkering.model.wallet.WalletTransactionStatus;
 import ru.trafficmarkering.model.wallet.WalletTransactionType;
 import ru.trafficmarkering.repository.GetterApplication;
 import ru.trafficmarkering.repository.GetterTransfer;
-import ru.trafficmarkering.repository.GetterViewSnapshot;
 import ru.trafficmarkering.repository.GetterWalletTransaction;
-import ru.trafficmarkering.repository.SaverApplication;
 import ru.trafficmarkering.repository.SaverTransfer;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.earnings.EarningsService;
@@ -38,11 +32,9 @@ import ru.trafficmarkering.service.fraud.CreatorTrustService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
 import ru.trafficmarkering.service.wallet.OperationReader;
 import ru.trafficmarkering.service.wallet.WalletLedger;
-import ru.trafficmarkering.util.PayoutCalculator;
-import ru.trafficmarkering.util.SnapshotPayout;
+import ru.trafficmarkering.util.MoneyUtil;
 
 import java.math.BigDecimal;
-import java.time.Duration;
 import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -61,17 +53,19 @@ class EarningsServiceImpl implements EarningsService {
     private final GetterTransfer getterTransfer;
     private final SaverTransfer saverTransfer;
     private final GetterApplication getterApplication;
-    private final SaverApplication saverApplication;
     private final CurrentUserService currentUserService;
-    private final GetterViewSnapshot getterViewSnapshot;
     private final CreatorTrustService creatorTrustService;
-    private final FraudProperties fraudProperties;
     private final UsdtRateService usdtRateService;
     private final CommissionProperties commissionProperties;
+    private final EarningsCreditor creditor;
 
-    /** Окно удержания в днях: в кошелёк уезжают только просмотры, снятые не позже чем N дней назад */
-    @Value("${earnings.hold-days:7}")
-    private int holdDays;
+    /**
+     * Минимум одной заявки на вывод. Каждую заявку финансист переводит руками, а комиссия сети TRON за перевод
+     * USDT — порядка доллара и больше: заявки на копейки и рубли только нагружают финансиста и сжигают комиссию.
+     * Ниже {@link AmountLimits#MIN_KOPECKS} не опускается.
+     */
+    @Value("${earnings.min-payout-kopecks:100}")
+    private long minPayoutKopecks;
 
     @Override
     @Transactional
@@ -98,8 +92,10 @@ class EarningsServiceImpl implements EarningsService {
                 .mapToLong(Application::uncreditedKopecks)
                 .filter(delta -> delta > 0)
                 .sum();
+        long minPayout = minPayout();
         return new CreatorWalletDTO(creator.getId(), wallet.balance(), reserved, paidOut, earned, pending,
-                wallet.balance() > 0 && !trust.blocksCredit(),
+                wallet.balance() >= minPayout && !trust.blocksCredit(),
+                minPayout,
                 commissionProperties.getPercent(),
                 wallet.getUpdatedAt() != null ? wallet.getUpdatedAt().toString() : null);
     }
@@ -131,6 +127,12 @@ class EarningsServiceImpl implements EarningsService {
                     "Вывод недоступен: аккаунт заблокирован антифродом");
         }
         long amount = request.getAmountKopecks();
+        long minPayout = minPayout();
+        if (amount < minPayout) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Минимальная сумма вывода — " + MoneyUtil.formatRubles(minPayout)
+                            + ": каждый перевод USDT финансист делает вручную, и сеть берёт за него комиссию");
+        }
         String address = request.getTronAddress().trim();
         if (!Transfer.isTronAddress(address)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -175,138 +177,60 @@ class EarningsServiceImpl implements EarningsService {
                     "Отменить можно только заявку, которую финансист ещё не отправил");
         }
         Transfer transfer = requireTransfer(transaction);
+        // Финансист взял заявку и, возможно, уже переводит USDT: возврат суммы в баланс дал бы выплатить её дважды
+        if (transfer.getProcessedBy() != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Заявку уже взял в работу финансист, отменить её нельзя. "
+                            + "Если что-то не так, напишите менеджеру финансов @getoffermanager");
+        }
         ledger.restore(transaction, WalletTransactionStatus.CANCELLED);
         transfer.cancel();
         saverTransfer.save(transfer);
         return detail(transaction);
     }
 
+    /**
+     * Без общей транзакции: каждый креатор зачисляется в своей, и сбой одного не мешает остальным — они получают
+     * деньги этой же ночью, а его отклики доедут при следующем прогоне. Если сбой был хоть у одного креатора,
+     * прогон в конце бросает 500 со счётчиками: уже зачисленное остаётся, а ручной запуск
+     * ({@code POST /api/tech/earnings/credit}) не отвечает «всё хорошо» на неудачную ночь. Повторный запуск
+     * ничего не задваивает.
+     */
     @Override
-    @Transactional
     public int creditAccrued() {
-        Map<Long, List<Application>> byCreator = getterApplication.getCreditable().stream()
+        Map<Long, List<UUID>> byCreator = getterApplication.getCreditable().stream()
                 .collect(Collectors.groupingBy(application -> application.getCreator().getId(),
-                        LinkedHashMap::new, Collectors.toList()));
-        Instant matureBefore = Instant.now().minus(Duration.ofDays(Math.max(0, holdDays)));
+                        LinkedHashMap::new, Collectors.mapping(Application::getId, Collectors.toList())));
+        Instant matureBefore = creditor.matureBefore(Instant.now());
         int credited = 0;
         int held = 0;
         int frozen = 0;
-        for (List<Application> applications : byCreator.values()) {
-            User creator = applications.get(0).getCreator();
-            TrustLevel trust = creatorTrustService.levelOf(creator.getId());
-            if (trust.blocksCredit()) {
-                frozen += applications.size();
-                continue;
+        int failed = 0;
+        for (Map.Entry<Long, List<UUID>> applications : byCreator.entrySet()) {
+            Long creatorId = applications.getKey();
+            try {
+                EarningsCreditor.Result result = creditor.creditCreator(creatorId, applications.getValue(), matureBefore);
+                credited += result.credited();
+                held += result.held();
+                frozen += result.frozen();
+            } catch (RuntimeException e) {
+                failed++;
+                log.error("Зачисление креатору {} не прошло, его отклики дождутся следующего прогона", creatorId, e);
             }
-            Map<UUID, Long> accruedByCampaign = accruedByCampaign(creator);
-            Wallet wallet = null;
-            for (Application candidate : applications) {
-                Application application = getterApplication.getByIdForUpdate(candidate.getId()).orElse(null);
-                long delta = application != null ? application.uncreditedKopecks() : 0L;
-                if (delta <= 0) {
-                    continue;
-                }
-                // Антифрод: подозрительный ролик ждёт решения, ограниченный креатор — ручной проверки каждого
-                if (application.fraudStatus().blocksCredit()
-                        || (trust.requiresManualVerification() && application.fraudStatus() != FraudStatus.VERIFIED)) {
-                    frozen++;
-                    continue;
-                }
-                Campaign campaign = application.getCampaign();
-                if (accruedByCampaign.getOrDefault(campaign.getId(), 0L) < campaign.minPayout()) {
-                    held++;
-                    continue;
-                }
-                long amount = Math.min(delta, maturedUncredited(application, campaign, trust, matureBefore));
-                if (amount <= 0) {
-                    held++;
-                    continue;
-                }
-                if (wallet == null) {
-                    wallet = ledger.lockWallet(creator);
-                }
-                ledger.post(wallet, WalletTransactionType.EARNING, amount, WalletTransactionStatus.DONE,
-                        campaign, null, campaign.getTitle());
-                long already = application.getCreditedKopecks() != null ? application.getCreditedKopecks() : 0L;
-                application.setCreditedKopecks(already + amount);
-                saverApplication.save(application);
-                credited++;
-            }
-            creatorTrustService.refresh(creator.getId());
         }
         log.info("Начисления в кошельки креаторов: откликов {}, креаторов {}, ждут порога или окна {}, "
-                + "заморожено антифродом {}", credited, byCreator.size(), held, frozen);
+                + "заморожено антифродом {}, креаторов со сбоем {}", credited, byCreator.size(), held, frozen, failed);
+        if (failed > 0) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
+                    "Зачисление прошло не у всех: зачислено откликов " + credited + ", сбой у " + failed
+                            + " из " + byCreator.size() + " креаторов — подробности в логе. Их отклики доедут "
+                            + "при следующем прогоне, повторный запуск ничего не задвоит");
+        }
         return credited;
     }
 
-    /**
-     * Сколько из начисленного уже «созрело»: начисление пересчитывается от замера, снятого
-     * не позже границы окна удержания, и режется текущим замером — если площадка с тех пор
-     * списала просмотры, платим по меньшему. Без замера старше окна не созрело ничего.
-     */
-    private long maturedUncredited(Application application, Campaign campaign, TrustLevel trust, Instant matureBefore) {
-        if (application.submittedBySnapshot()) {
-            return maturedSnapshotUncredited(application, campaign, trust, matureBefore);
-        }
-        long credited = application.getCreditedKopecks() != null ? application.getCreditedKopecks() : 0L;
-        if (holdDays <= 0) {
-            return application.accrued() - credited;
-        }
-        List<ApplicationViewSnapshot> snapshots = getterViewSnapshot.getByApplicationId(application.getId());
-        ApplicationViewSnapshot latest = snapshots.isEmpty() ? null : snapshots.get(0);
-        ApplicationViewSnapshot matured = snapshots.stream()
-                .filter(snapshot -> snapshot.getCapturedAt() != null && !snapshot.getCapturedAt().isAfter(matureBefore))
-                .findFirst()
-                .orElse(null);
-        if (latest == null || matured == null) {
-            return 0L;
-        }
-        ViewRegion region = campaign.viewRegion();
-        long views = Math.min(matured.payableViews(region).views(), latest.payableViews(region).views());
-        if (trust.capsPayableViews()) {
-            views = Math.min(views, fraudProperties.getNewCreatorMaxPayableViews());
-        }
-        if (!campaign.paysViews(views)) {
-            return 0L;
-        }
-        long maturedAccrual = Math.min(application.accrued(),
-                PayoutCalculator.accrual(views, application.rateFor(campaign), Long.MAX_VALUE));
-        return maturedAccrual - credited;
-    }
-
-    /**
-     * Работа «ссылка и промокод»: в кошелёк уходит база и только засчитанные надбавки — условные ждут конца
-     * срока размещения. Снимок при подаче созревает за то же окно удержания, что и обычные замеры, а если
-     * площадка с тех пор списала просмотры, платим по меньшему — как у обычных откликов.
-     */
-    private long maturedSnapshotUncredited(Application application, Campaign campaign, TrustLevel trust,
-                                           Instant matureBefore) {
-        long credited = application.getCreditedKopecks() != null ? application.getCreditedKopecks() : 0L;
-        long views = application.billingViewsValue();
-        if (holdDays > 0) {
-            ApplicationViewSnapshot billing = application.getBillingSnapshot();
-            if (billing == null || billing.getCapturedAt() == null || billing.getCapturedAt().isAfter(matureBefore)) {
-                return 0L;
-            }
-            List<ApplicationViewSnapshot> snapshots = getterViewSnapshot.getByApplicationId(application.getId());
-            if (!snapshots.isEmpty()) {
-                Long cap = trust.capsPayableViews() ? fraudProperties.getNewCreatorMaxPayableViews() : null;
-                long latest = SnapshotPayout.billableViews(snapshots.get(0).payableViews(campaign.viewRegion()).views(), cap);
-                views = Math.min(views, latest);
-            }
-        }
-        if (!campaign.paysViews(views)) {
-            return 0L;
-        }
-        long matured = Math.min(application.accrued(),
-                SnapshotPayout.reward(views, application.creditableRate(), campaign.getMaxRewardPerVideoKopecks()));
-        return matured - credited;
-    }
-
-    private Map<UUID, Long> accruedByCampaign(User creator) {
-        return getterApplication.getByCreatorId(creator.getId()).stream()
-                .collect(Collectors.groupingBy(application -> application.getCampaign().getId(),
-                        Collectors.summingLong(Application::accrued)));
+    private long minPayout() {
+        return Math.max(AmountLimits.MIN_KOPECKS, minPayoutKopecks);
     }
 
     private WalletTransaction requireOwnPayout(String publicId, User creator) {

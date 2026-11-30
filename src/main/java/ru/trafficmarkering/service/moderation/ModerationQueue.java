@@ -159,7 +159,7 @@ public class ModerationQueue {
 
     private void review(Long assignmentId, Instant now) {
         Review review = tx.execute(status -> {
-            ModerationAssignment assignment = assignments.findById(assignmentId).orElse(null);
+            ModerationAssignment assignment = assignments.lockById(assignmentId).orElse(null);
             if (assignment == null || !assignment.active()) {
                 return null;
             }
@@ -224,10 +224,12 @@ public class ModerationQueue {
     Optional<Claim> claim(Long moderatorId, Instant now) {
         return tx.execute(status -> {
             Moderator moderator = moderators.findById(moderatorId).orElse(null);
-            if (moderator == null || !moderator.available(now)) {
+            // Без Telegram ID не проверить, что ролик не его собственный; на деле его нет только без чата —
+            // а тогда менеджер и так недоступен
+            if (moderator == null || !moderator.available(now) || moderator.getTelegramId() == null) {
                 return Optional.<Claim>empty();
             }
-            Optional<UUID> next = assignments.lockNextApplication(moderatorId);
+            Optional<UUID> next = assignments.lockNextApplication(moderatorId, moderator.getTelegramId());
             if (next.isEmpty()) {
                 return Optional.<Claim>empty();
             }
@@ -311,7 +313,7 @@ public class ModerationQueue {
             return;
         } catch (RuntimeException e) {
             log.error("Модерация: заявка {} не отправлена", claim.assignmentId(), e);
-            tx.executeWithoutResult(status -> assignments.findById(claim.assignmentId())
+            tx.executeWithoutResult(status -> assignments.lockById(claim.assignmentId())
                     .filter(ModerationAssignment::active)
                     .ifPresent(a -> a.close(Status.FAILED, Instant.now())));
             return;
@@ -320,7 +322,7 @@ public class ModerationQueue {
         boolean video = withVideo;
         String storedFileId = fileId;
         Instant deadline = expiresAt;
-        Boolean stillActive = tx.execute(status -> assignments.findById(claim.assignmentId()).map(assignment -> {
+        Boolean stillActive = tx.execute(status -> assignments.lockById(claim.assignmentId()).map(assignment -> {
             if (!assignment.active()) {
                 return false;
             }
@@ -340,7 +342,7 @@ public class ModerationQueue {
     /** 403 — менеджер заблокировал бота: снимаем заявку и ставим его на паузу, ролик уйдёт другим */
     private void fail(Claim claim, TelegramException e) {
         log.warn("Модерация: заявка {} не доставлена в чат {}: {}", claim.assignmentId(), claim.chatId(), e.getMessage());
-        tx.executeWithoutResult(status -> assignments.findById(claim.assignmentId()).ifPresent(assignment -> {
+        tx.executeWithoutResult(status -> assignments.lockById(claim.assignmentId()).ifPresent(assignment -> {
             if (assignment.active()) {
                 assignment.close(Status.FAILED, Instant.now());
             }
@@ -359,18 +361,32 @@ public class ModerationQueue {
         }
     }
 
-    private record Decided(long chatId, Long messageId, Boolean withVideo, ModerationCard.Data card, ZoneOffset offset) {
+    /** withdrawn — креатор удалил отклик, решать нечего */
+    private record Decided(Long chatId, Long messageId, Boolean withVideo, ModerationCard.Data card, ZoneOffset offset,
+                           boolean withdrawn) {
     }
 
-    /** Принять или отклонить. telegramId сверяется с менеджером заявки — чужую кнопку не нажать */
+    /**
+     * Принять или отклонить. telegramId сверяется с менеджером заявки — чужую кнопку не нажать.
+     * Не бросает: менеджер всегда получает ответ, даже если решение не сохранилось.
+     */
     public Outcome decide(long assignmentId, long telegramId, ApplicationStatus decision, String reason) {
         Instant now = Instant.now();
         Decided decided;
         try {
             decided = tx.execute(status -> {
+                // Ролик блокируем раньше заявки — в том же порядке, что и удаление отклика (оно обнуляет ссылку
+                // в заявке), иначе встречные блокировки
+                assignments.findApplicationId(assignmentId).ifPresent(applications::getByIdForUpdate);
                 ModerationAssignment assignment = ownActive(assignmentId, telegramId);
                 if (assignment == null) {
                     return null;
+                }
+                if (assignment.getApplicationId() == null) {
+                    // отклик удалили, а диспетчер ещё не снял заявку
+                    assignment.close(Status.CANCELLED, now);
+                    return new Decided(assignment.getChatId(), assignment.getMessageId(), assignment.getWithVideo(),
+                            null, null, true);
                 }
                 applicationService.moderateByManager(assignment.getApplicationId(),
                         new ApplicationStatusUpdateRequestDTO(decision, reason), assignment.getModerator());
@@ -382,19 +398,30 @@ public class ModerationQueue {
                 moderator.setLastSeenAt(now);
                 Application application = applications.getById(assignment.getApplicationId()).orElseThrow();
                 return new Decided(assignment.getChatId(), assignment.getMessageId(), assignment.getWithVideo(),
-                        ModerationCard.Data.of(application), moderator.offset());
+                        ModerationCard.Data.of(application), moderator.offset(), false);
             });
         } catch (ResponseStatusException e) {
             // ролик решили на сайте или отозвали между показом и нажатием
             kick();
             return Outcome.fail(e.getReason() != null ? e.getReason() : "Ролик уже не ждёт модерации");
+        } catch (RuntimeException e) {
+            // Например, кампанию в тот же миг пересчитал другой менеджер: решение откатилось, заявка ещё у этого
+            log.warn("Модерация: решение по заявке {} не сохранено", assignmentId, e);
+            return Outcome.fail("Не удалось сохранить решение — попробуйте ещё раз");
         }
         if (decided == null) {
             return Outcome.fail("Заявка уже закрыта");
         }
-        if (decided.messageId() != null) {
+        if (decided.withdrawn()) {
+            if (decided.chatId() != null && decided.messageId() != null) {
+                client().deleteMessage(decided.chatId(), decided.messageId());
+            }
+            kick();
+            return Outcome.fail("Креатор отозвал ролик — заявка снята");
+        }
+        if (decided.chatId() != null && decided.messageId() != null) {
             closeCard(decided.chatId(), decided.messageId(), decided.withVideo(), decided.card(), decided.offset(),
-                    ModerationCard.verdict(decision, reason));
+                    decision, reason);
         }
         kick();
         return new Outcome(true, decision == ApplicationStatus.APPROVED ? "Принято" : "Отклонено");
@@ -425,7 +452,7 @@ public class ModerationQueue {
     }
 
     private ModerationAssignment ownActive(long assignmentId, long telegramId) {
-        return assignments.findById(assignmentId)
+        return assignments.lockById(assignmentId)
                 .filter(ModerationAssignment::active)
                 .filter(a -> a.getModerator().getTelegramId() != null && a.getModerator().getTelegramId() == telegramId)
                 .orElse(null);
@@ -434,7 +461,7 @@ public class ModerationQueue {
     /** Менеджера убрали из списка: его заявка возвращается в очередь */
     public void release(Long moderatorId, String note) {
         Optional<ModerationAssignment> released = tx.execute(status -> {
-            Optional<ModerationAssignment> active = assignments.findFirstByModeratorIdAndStatus(moderatorId, Status.ACTIVE);
+            Optional<ModerationAssignment> active = assignments.lockByModeratorAndStatus(moderatorId, Status.ACTIVE);
             active.ifPresent(a -> a.close(Status.CANCELLED, Instant.now()));
             return active;
         });
@@ -452,13 +479,29 @@ public class ModerationQueue {
     private void closeCard(long chatId, long messageId, Boolean withVideo, ModerationCard.Data card, ZoneOffset offset,
                            String verdict) {
         boolean video = Boolean.TRUE.equals(withVideo);
-        String text = ModerationCard.closed(ModerationCard.text(card, Instant.now(), offset, video), verdict);
-        if (video) {
-            if (!client().editCaption(chatId, messageId, text, null)) {
-                client().editMarkup(chatId, messageId, null);
+        editCard(chatId, messageId, video, ModerationCard.closed(ModerationCard.text(card, Instant.now(), offset, video), verdict));
+    }
+
+    private void closeCard(long chatId, long messageId, Boolean withVideo, ModerationCard.Data card, ZoneOffset offset,
+                           ApplicationStatus decision, String reason) {
+        boolean video = Boolean.TRUE.equals(withVideo);
+        String text = ModerationCard.text(card, Instant.now(), offset, video);
+        editCard(chatId, messageId, video, video ? ModerationCard.closedCaption(text, decision, reason)
+                : ModerationCard.closed(text, ModerationCard.verdict(decision, reason)));
+    }
+
+    /** Решение уже сохранено — сбой Telegram здесь не должен помешать ответить менеджеру и раздать следующую заявку */
+    private void editCard(long chatId, long messageId, boolean video, String text) {
+        try {
+            if (video) {
+                if (!client().editCaption(chatId, messageId, text, null)) {
+                    client().editMarkup(chatId, messageId, null);
+                }
+            } else {
+                client().editMessage(chatId, messageId, text, TelegramClient.keyboard(List.of()));
             }
-        } else {
-            client().editMessage(chatId, messageId, text, TelegramClient.keyboard(List.of()));
+        } catch (RuntimeException e) {
+            log.warn("Модерация: карточку {} в чате {} не удалось закрыть: {}", messageId, chatId, e.getMessage());
         }
     }
 

@@ -28,7 +28,12 @@ public interface WalletService {
 
     User requireCustomer(Long userId);
 
-    List<OperationRowDTO> operations(Long userId, WalletTransactionType type, WalletTransactionStatus status);
+    /**
+     * Журнал операций финансиста, новые сверху, не больше {@code limit} строк (null — по умолчанию);
+     * {@code before} — publicId последней показанной строки, чтобы получить следующую страницу.
+     */
+    List<OperationRowDTO> operations(Long userId, WalletTransactionType type, WalletTransactionStatus status,
+                                     String before, Integer limit);
 
     OperationDetailDTO operation(String publicId);
 

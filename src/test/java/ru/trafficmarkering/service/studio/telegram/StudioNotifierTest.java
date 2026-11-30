@@ -13,6 +13,8 @@ import ru.trafficmarkering.service.studio.StudioService;
 import ru.trafficmarkering.service.studio.StudioSettings;
 import ru.trafficmarkering.service.studio.StudioStorage;
 
+import java.time.Duration;
+import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -24,6 +26,7 @@ import static org.mockito.ArgumentMatchers.contains;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -47,7 +50,7 @@ class StudioNotifierTest {
     void webVideoGoesToLinkedTelegram() {
         when(client.enabled()).thenReturn(true);
         when(studio.settingsOf(any())).thenReturn(new StudioSettings());
-        when(fileStorage.presignedUrl(anyString(), anyString(), anyBoolean())).thenReturn("https://s/x");
+        when(fileStorage.presignedUrl(anyString(), anyString(), anyBoolean(), any())).thenReturn("https://s/x");
         StudioProfile profile = new StudioProfile();
         profile.setTelegramId(555L);
         when(profiles.findById(7L)).thenReturn(Optional.of(profile));
@@ -71,7 +74,7 @@ class StudioNotifierTest {
     void progressMessageThenFileAsNewMessage() throws Exception {
         when(client.enabled()).thenReturn(true);
         when(studio.settingsOf(any())).thenReturn(new StudioSettings());
-        when(fileStorage.presignedUrl(anyString(), anyString(), anyBoolean())).thenReturn("https://s/x");
+        when(fileStorage.presignedUrl(anyString(), anyString(), anyBoolean(), any())).thenReturn("https://s/x");
         StudioProfile profile = new StudioProfile();
         profile.setTelegramId(555L);
         when(profiles.findById(7L)).thenReturn(Optional.of(profile));
@@ -88,6 +91,31 @@ class StudioNotifierTest {
         verify(client).tryEditMessage(eq(555L), eq(42L), contains("Собрано"));
         verify(client).sendMessage(eq(555L), contains("Готово"), any(), isNull());
         assertThat(StudioNotifier.progressText("a.mp4", 40)).contains("▓▓▓▓░░░░░░ 40%");
+    }
+
+    @Test
+    void downloadButtonLivesAsLongAsTheFile() {
+        // Подпись обещает хранение до конца срока ролика — ссылка в кнопке должна жить столько же, а не час
+        when(client.enabled()).thenReturn(true);
+        when(studio.settingsOf(any())).thenReturn(new StudioSettings());
+        when(fileStorage.presignedUrl(anyString(), anyString(), anyBoolean(), any())).thenReturn("https://s/x");
+        StudioProfile profile = new StudioProfile();
+        profile.setTelegramId(555L);
+        when(profiles.findById(7L)).thenReturn(Optional.of(profile));
+
+        StudioJob fresh = webJob();
+        fresh.setFinishedAt(Instant.now());
+        notifier.finished(fresh, null);
+        verify(fileStorage).presignedUrl(eq("r/x.mp4"), anyString(), eq(false), argThat((Duration ttl) ->
+                ttl.compareTo(Duration.ofHours(47)) > 0 && ttl.compareTo(Duration.ofHours(48)) <= 0));
+        verify(client).sendMessage(eq(555L), contains("Файл хранится ещё 48 ч."), any(), isNull());
+
+        StudioJob old = webJob();
+        old.setFinishedAt(Instant.now().minus(Duration.ofMinutes(47 * 60 + 30)));
+        notifier.finished(old, null);
+        verify(fileStorage).presignedUrl(eq("r/x.mp4"), anyString(), eq(false), argThat((Duration ttl) ->
+                ttl.compareTo(Duration.ofMinutes(29)) > 0 && ttl.compareTo(Duration.ofMinutes(30)) <= 0));
+        verify(client).sendMessage(eq(555L), contains("Файл хранится ещё 1 ч."), any(), isNull());
     }
 
     @Test

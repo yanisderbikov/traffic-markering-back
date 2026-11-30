@@ -1,6 +1,7 @@
 package ru.trafficmarkering.dto.campaign;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
@@ -16,6 +17,8 @@ public record CampaignContentRateDTO(
 
         @NotNull(message = "Укажите ставку для тематики")
         @Positive(message = "Ставка тематики должна быть больше нуля")
+        @Max(value = CampaignCreateUpdateRequestDTO.MAX_RATE_PER_THOUSAND_KOPECKS,
+                message = "Ставка тематики — не больше 1 000 000 ₽ за 1000 просмотров")
         @Schema(description = "Ставка за 1000 просмотров, в копейках", example = "11500")
         Long ratePerThousandKopecks,
 

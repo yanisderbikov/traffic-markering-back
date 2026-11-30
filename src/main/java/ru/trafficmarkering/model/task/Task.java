@@ -48,6 +48,14 @@ public class Task {
     @Column(columnDefinition = "TEXT")
     private String comment;
 
+    /** Сколько раз доставка не удалась временной ошибкой; на пороге задача становится FAILED */
+    @Column(nullable = false)
+    private int attempts;
+
+    /** У NEW — не раньше этого момента (пауза перед повтором); у RUNNING — до какого момента задача занята экземпляром */
+    @Column(name = "next_run_at")
+    private Instant nextRunAt;
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private Instant createdAt;

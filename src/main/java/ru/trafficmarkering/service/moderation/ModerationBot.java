@@ -138,12 +138,18 @@ public class ModerationBot {
         }
 
         if (command.isEmpty() && !text.isEmpty()) {
-            Optional<Long> awaiting = queue.awaitingReason(from.path("id").asLong());
-            if (awaiting.isPresent()) {
-                String reason = text.length() > REASON_MAX ? text.substring(0, REASON_MAX) : text;
-                ModerationQueue.Outcome outcome = queue.decide(awaiting.get(), from.path("id").asLong(),
-                        ApplicationStatus.REJECTED, reason);
-                reply(chatId, outcome.done() ? "❌ Отклонено. Следующий ролик — уже в пути." : escape(outcome.toast()), null);
+            try {
+                Optional<Long> awaiting = queue.awaitingReason(from.path("id").asLong());
+                if (awaiting.isPresent()) {
+                    String reason = text.length() > REASON_MAX ? text.substring(0, REASON_MAX) : text;
+                    ModerationQueue.Outcome outcome = queue.decide(awaiting.get(), from.path("id").asLong(),
+                            ApplicationStatus.REJECTED, reason);
+                    reply(chatId, outcome.done() ? "❌ Отклонено. Следующий ролик — уже в пути." : escape(outcome.toast()), null);
+                    return;
+                }
+            } catch (RuntimeException e) {
+                log.error("Модерация: не удалось сохранить причину отказа", e);
+                reply(chatId, "Не удалось сохранить решение — отправьте причину ещё раз.", null);
                 return;
             }
         }
@@ -189,6 +195,16 @@ public class ModerationBot {
     // ───────────────────────── кнопки ─────────────────────────
 
     private void onCallback(JsonNode query) {
+        try {
+            callback(query);
+        } catch (RuntimeException e) {
+            // Без ответа у кнопки бесконечные часики, а менеджер не знает, сохранилось ли решение
+            log.error("Модерация: ошибка обработки кнопки", e);
+            client().answerCallback(query.path("id").asText(), "Ошибка, попробуйте ещё раз");
+        }
+    }
+
+    private void callback(JsonNode query) {
         String callbackId = query.path("id").asText();
         String data = query.path("data").asText("");
         JsonNode from = query.path("from");

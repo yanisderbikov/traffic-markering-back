@@ -10,6 +10,7 @@ import ru.trafficmarkering.dto.campaign.CampaignDTO;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.campaign.Campaign;
+import ru.trafficmarkering.model.campaign.CampaignStatus;
 import ru.trafficmarkering.model.profile.CustomerProfile;
 import ru.trafficmarkering.repository.GetterApplication;
 import ru.trafficmarkering.repository.GetterCampaign;
@@ -36,7 +37,11 @@ class CampaignBoardServiceImpl implements CampaignBoardService {
     @Override
     @Transactional(readOnly = true)
     public List<CampaignBoardDTO> getBoard() {
-        List<Campaign> campaigns = getterCampaign.getActive();
+        // Исчерпанный бюджет — оффер, за который уже нечем платить: на доске он собирал бы отклики
+        // на бесплатную работу. Статус не меняем — освободится бюджет (отказ, правка суммы), и он вернётся
+        List<Campaign> campaigns = getterCampaign.getActive().stream()
+                .filter(campaign -> campaign.remainingKopecks() > 0)
+                .toList();
         Map<Long, CustomerProfile> profiles = customerProfiles(campaigns);
         return campaigns.stream()
                 .map(campaign -> CampaignBoardDTO.from(campaign,
@@ -50,9 +55,12 @@ class CampaignBoardServiceImpl implements CampaignBoardService {
     @Override
     @Transactional(readOnly = true)
     public CampaignDTO getByPublicId(String publicId) {
-        // Статус не фильтруем: ссылку могли сохранить, пока объявление было активным,
-        // и креатору честнее увидеть карточку со статусом «на паузе», чем 404
+        // Паузу и завершение не прячем: ссылку могли сохранить, пока объявление было активным,
+        // и креатору честнее увидеть карточку со статусом «на паузе», чем 404.
+        // Черновик — другое дело: он ещё не опубликован, и бриф с бюджетом видит только заказчик
+        // (через /api/campaigns/{id}). Отвечаем так же, как на несуществующий номер, чтобы не подтверждать его
         Campaign campaign = getterCampaign.getByPublicId(publicId)
+                .filter(found -> found.getStatus() != CampaignStatus.DRAFT)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "Объявление не найдено: " + publicId));
         List<Application> applications = getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId());

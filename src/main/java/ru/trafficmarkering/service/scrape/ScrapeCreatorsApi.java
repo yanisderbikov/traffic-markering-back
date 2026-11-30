@@ -12,6 +12,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * Ручки ScrapeCreators, которые нужны сервису, с разбором ответа в общие записи.
@@ -27,6 +29,12 @@ import java.util.Optional;
 @Component
 @RequiredArgsConstructor
 public class ScrapeCreatorsApi {
+
+    /** Целое с разделителями тысяч (один и тот же по всему числу) и, может быть, словом «views» / «просмотров». */
+    private static final Pattern FULL_VIEW_COUNT = Pattern.compile(
+            "(\\d{1,3}(?:([,. \\u00A0\\u202F'])\\d{3}(?:\\2\\d{3})*)?|\\d+)"
+                    + "(?:[\\s\\u00A0\\u202F]+(?:views?|просмотр\\p{L}*))?",
+            Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
 
     private final ScrapeCreatorsClient client;
 
@@ -199,7 +207,7 @@ public class ScrapeCreatorsApi {
         }
         Long views = JsonNode.number(response, "viewCountInt");
         if (views == null) {
-            views = digits(JsonNode.text(response, "viewCountText"));
+            views = fullCount(JsonNode.text(response, "viewCountText"));
         }
         return new ScrapeVideo(
                 channelId,
@@ -356,16 +364,22 @@ public class ScrapeCreatorsApi {
         }
     }
 
-    private static Long digits(String text) {
+    /**
+     * Число из viewCountText — только полная запись: «1,234,567 views», «1 234 567 просмотров».
+     * Сокращённую («1.2M views», «110K», «1,2 тыс.») не разбираем: склейка цифр дала бы 12 вместо
+     * 1,2 млн, а округлённое число не годится для денег. null — просмотры неизвестны, и ролик
+     * не посчитается по неточному числу.
+     */
+    static Long fullCount(String text) {
         if (text == null) {
             return null;
         }
-        String digits = text.replaceAll("\\D", "");
-        if (digits.isEmpty()) {
+        Matcher matcher = FULL_VIEW_COUNT.matcher(text.strip());
+        if (!matcher.matches()) {
             return null;
         }
         try {
-            return Long.valueOf(digits);
+            return Long.valueOf(matcher.group(1).replaceAll("\\D", ""));
         } catch (NumberFormatException e) {
             return null;
         }

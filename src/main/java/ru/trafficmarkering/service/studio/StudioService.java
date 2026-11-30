@@ -71,6 +71,11 @@ public class StudioService {
     private static final Duration LINK_TTL = Duration.ofMinutes(30);
     /** Код живёт полчаса; пока осталось больше этого запаса — отдаём тот же, чтобы вкладки не перебивали друг друга */
     private static final Duration LINK_REUSE_MARGIN = Duration.ofMinutes(10);
+    /**
+     * Сколько гарантированно живёт код после /start в боте, чтобы человек успел прочитать вопрос и нажать «Привязать».
+     * Код держим на это время плюс запас перевыпуска: иначе сайт, обновляя ссылку, выдал бы новый код, и старый умер бы под рукой
+     */
+    private static final Duration LINK_CONFIRM_WINDOW = Duration.ofMinutes(10);
     private static final Set<StudioJobStatus> ACTIVE = EnumSet.of(StudioJobStatus.QUEUED, StudioJobStatus.RUNNING);
     private static final Set<String> VIDEO_TYPES = Set.of("video/mp4", "video/quicktime", "video/webm", "video/x-matroska");
     private static final Set<String> IMAGE_TYPES = Set.of("image/png", "image/jpeg", "image/webp");
@@ -221,6 +226,16 @@ public class StudioService {
 
     @Transactional
     public List<StudioJobDTO> createFromWeb(User user, StudioJobRequestDTO request) {
+        try {
+            return createJobs(user, request);
+        } catch (StudioException e) {
+            // Сайт грузит исходник, баннер и фон до постановки: отказ (лимит, настройки, размер) оставил бы их в бакете навсегда
+            discardUploads(user, request.sourceKey(), request.bannerKey(), request.backgroundKey());
+            throw e;
+        }
+    }
+
+    private List<StudioJobDTO> createJobs(User user, StudioJobRequestDTO request) {
         boolean admin = admin(user);
         if (!StudioStorage.ownedUpload(request.sourceKey(), user.getId())) {
             throw new StudioException("Загрузите исходное видео ещё раз.");
@@ -228,7 +243,6 @@ public class StudioService {
         HeadObjectResponse head = storage.head(request.sourceKey())
                 .orElseThrow(() -> new StudioException("Исходное видео не загрузилось. Попробуйте ещё раз."));
         if (!admin && head.contentLength() > properties.getSourceMaxBytes()) {
-            storage.delete(request.sourceKey());
             throw new StudioException("Исходник — до 80 МиБ.");
         }
         List<StudioCaptions.Cue> cues = StudioCaptions.fromText(request.captions());
@@ -266,6 +280,21 @@ public class StudioService {
         return key;
     }
 
+    /** Удаляет временные загрузки пользователя, которые не держит ни одна задача; ассеты и чужие ключи не трогает */
+    private void discardUploads(User user, String... keys) {
+        try {
+            Instant now = Instant.now();
+            for (String key : keys) {
+                if (StudioStorage.ownedUpload(key, user.getId()) && jobs.countHolding(key, now) == 0) {
+                    storage.delete(key);
+                }
+            }
+        } catch (RuntimeException e) {
+            // Уборка не должна подменять ответ пользователю; остатки заберёт очистка студии
+            log.warn("Видео-студия: не удалось убрать загрузки пользователя {}: {}", user.getId(), e.getMessage());
+        }
+    }
+
     /**
      * Ставит задачу (или пару 9:16 + 1:1) в очередь: проверяет дневной лимит и число активных задач.
      */
@@ -275,6 +304,10 @@ public class StudioService {
         boolean admin = admin(user);
         List<String> formats = "vertical_square".equals(settings.getExportProfile())
                 ? List.of("vertical", "square") : List.of(settings.getFormat());
+        // Постановки одного пользователя идут по одной: без блокировки параллельные запросы видят одни и те же
+        // счётчики и все проходят мимо дневного лимита и лимита активных задач
+        profiles.insertIfAbsent(user.getId());
+        StudioProfile profile = profiles.lockByUserId(user.getId()).orElseThrow();
         if (!admin) {
             long active = jobs.countByUserIdAndStatusIn(user.getId(), ACTIVE);
             if (active + formats.size() > properties.getMaxActive()) {
@@ -288,7 +321,6 @@ public class StudioService {
                         "Дневной лимит исчерпан. Он обновится в 00:00 UTC.");
             }
         }
-        StudioProfile profile = profile(user.getId());
         String preset = null;
         if ("preset".equals(settings.getBackground())) {
             preset = "random".equals(settings.getPreset()) ? nextPreset(profile) : settings.getPreset();
@@ -368,7 +400,9 @@ public class StudioService {
 
     @Transactional
     public StudioJobDTO cancel(User user, UUID id) {
-        StudioJob job = own(user, id);
+        // Под блокировкой: если воркер как раз закоммитил DONE, отмена увидит его и не затрёт результат
+        StudioJob job = jobs.lockById(id).filter(j -> Objects.equals(j.getUserId(), user.getId()))
+                .orElseThrow(() -> new StudioException(HttpStatus.NOT_FOUND, "Задача не найдена."));
         if (!job.getStatus().active()) {
             throw new StudioException(HttpStatus.CONFLICT, "Задача уже завершена.");
         }
@@ -413,14 +447,14 @@ public class StudioService {
         return toDTO(created.get(0));
     }
 
-    /** Удаляет временные входные файлы, если их не использует другая активная задача */
+    /**
+     * Удаляет временные входные файлы задачи. Каждый файл остаётся, пока он нужен другой задаче пакета или повтору:
+     * та в работе или ей обещан повтор. Последняя такая задача освободит файлы, когда истечёт её срок.
+     */
     public void releaseInputsIfUnused(StudioJob job) {
-        String source = job.getSourceKey();
-        if (source != null && jobs.countOtherActiveWithSource(source, job.getId()) > 0) {
-            return;
-        }
+        Instant now = Instant.now();
         for (String key : new String[]{job.getSourceKey(), job.getBannerKey(), job.getBackgroundKey()}) {
-            if (StudioStorage.disposable(key)) {
+            if (StudioStorage.disposable(key) && jobs.countOtherHolding(key, job.getId(), now) == 0) {
                 storage.delete(key);
             }
         }
@@ -508,6 +542,7 @@ public class StudioService {
         String type = head.contentType() == null ? "" : head.contentType().toLowerCase(Locale.ROOT);
         long limit = kind == StudioAssetKind.BANNER ? properties.getBannerMaxBytes() : properties.getBackgroundMaxBytes();
         if (!admin(user) && head.contentLength() > limit) {
+            discardUploads(user, request.key());
             throw new StudioException("Файл больше " + (limit / 1024 / 1024) + " МиБ.");
         }
         UUID id = UUID.randomUUID();
@@ -520,6 +555,8 @@ public class StudioService {
                 .sizeBytes(head.contentLength()).video(type.startsWith("video/"))
                 .createdAt(Instant.now())
                 .build());
+        // Временная загрузка скопирована в библиотеку; сама она больше никому не нужна
+        discardUploads(user, request.key());
         return assetDTO(asset, user);
     }
 
@@ -705,15 +742,73 @@ public class StudioService {
     }
 
     /**
-     * Подтверждение привязки из бота по одноразовому коду.
+     * Что показать в боте до привязки: к какой учётке привяжется Telegram (target),
+     * к какой он привязан сейчас (current, null — ни к какой) и какой Telegram у target он заменит
+     * (replaced: «@имя» или пустая строка без имени; null — у target Telegram не было).
+     */
+    public record TelegramLinkPreview(User target, User current, String replaced) {
+        public boolean alreadyLinked() {
+            return current != null && Objects.equals(current.getId(), target.getId());
+        }
+    }
+
+    /**
+     * Ссылку привязки может переслать кто угодно, поэтому бот сначала показывает, к чьей учётке она ведёт,
+     * и привязывает только по кнопке. Учётки здесь не меняются — только код придерживается на время вопроса.
+     */
+    @Transactional
+    public TelegramLinkPreview previewTelegramLink(String code, long telegramId) {
+        StudioProfile profile = linkProfile(code);
+        User target = users.findById(profile.getUserId())
+                .orElseThrow(() -> new StudioException("Учётка не найдена."));
+        User current = profiles.findByTelegramId(telegramId).flatMap(p -> users.findById(p.getUserId())).orElse(null);
+        String replaced = profile.getTelegramId() == null || profile.getTelegramId() == telegramId ? null
+                : profile.getTelegramUsername() == null ? "" : "@" + profile.getTelegramUsername();
+        TelegramLinkPreview preview = new TelegramLinkPreview(target, current, replaced);
+        if (preview.alreadyLinked()) {
+            return preview;
+        }
+        // Те же отказы, что при привязке, — чтобы не спрашивать подтверждение того, что всё равно не пройдёт
+        if (TelegramIdentity.telegramOnly(target) && profile.getTelegramId() != null) {
+            throw new StudioException(HttpStatus.CONFLICT,
+                    "В эту учётку входят через другой Telegram. Сначала добавьте к ней почту.");
+        }
+        if (current != null && TelegramIdentity.telegramOnly(current)) {
+            throw new StudioException(HttpStatus.CONFLICT,
+                    "Этот Telegram — вход в другую учётку Offer («" + current.getName() + "»). "
+                            + "Войдите в неё через Telegram или сначала добавьте к ней почту.");
+        }
+        holdLinkCode(profile);
+        return preview;
+    }
+
+    /**
+     * Код открыли в боте: пока человек читает вопрос, код не должен ни истечь, ни смениться — сайт перевыпускает его,
+     * только когда до конца срока осталось меньше LINK_REUSE_MARGIN. Продлить так может лишь тот, у кого код уже есть,
+     * и он мог бы сразу его подтвердить, так что лишнего это не открывает.
+     */
+    private void holdLinkCode(StudioProfile profile) {
+        Instant hold = Instant.now().plus(LINK_CONFIRM_WINDOW).plus(LINK_REUSE_MARGIN);
+        if (profile.getLinkCodeExpiresAt().isBefore(hold)) {
+            profile.setLinkCodeExpiresAt(hold);
+            profiles.save(profile);
+        }
+    }
+
+    private StudioProfile linkProfile(String code) {
+        return profiles.findByLinkCode(code)
+                .filter(p -> p.getLinkCodeExpiresAt() != null && p.getLinkCodeExpiresAt().isAfter(Instant.now()))
+                .orElseThrow(() -> new StudioException("Ссылка устарела. Нажмите «Привязать Telegram» на сайте ещё раз — в профиле или в «Видео-студии»."));
+    }
+
+    /**
+     * Подтверждение привязки из бота по одноразовому коду — только после кнопки «Привязать».
      *
      * @return id пользователя сайта
      */
     @Transactional
     public Long confirmTelegramLink(String code, long telegramId, String telegramUsername) {
-        StudioProfile profile = profiles.findByLinkCode(code)
-                .filter(p -> p.getLinkCodeExpiresAt() != null && p.getLinkCodeExpiresAt().isAfter(Instant.now()))
-                .orElseThrow(() -> new StudioException("Ссылка устарела. Нажмите «Привязать Telegram» на сайте ещё раз — в профиле или в «Видео-студии»."));
+        StudioProfile profile = linkProfile(code);
         User user = users.findById(profile.getUserId())
                 .orElseThrow(() -> new StudioException("Учётка не найдена."));
         try {

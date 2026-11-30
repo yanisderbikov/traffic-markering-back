@@ -23,10 +23,18 @@ class ScrapeVideoOwnershipImpl implements SocialVideoOwnership {
     private final SocialIntegration socialIntegration;
     private final ScrapeCreatorsApi scrapeCreatorsApi;
     private final GetterSocialAccount getterSocialAccount;
+    private final OAuthVideoOwnership oAuthVideoOwnership;
+    private final VerificationRateLimiter rateLimiter;
 
     @Override
     public void requireOwnedBy(User creator, Platform platform, String videoUrl) {
         if (!socialIntegration.scrape()) {
+            // В OAuth-режиме сетевой шаг один — videos.list YouTube по общему ключу приложения. Без лимита скрипт
+            // с чужими Shorts выбирает дневную квоту проекта, и съём просмотров YouTube встаёт у всех
+            if (platform == Platform.YOUTUBE_SHORTS) {
+                rateLimiter.acquireVideoCheck(creator.getId());
+            }
+            oAuthVideoOwnership.requireOwnedBy(creator, platform, videoUrl);
             return;
         }
         if (!scrapeCreatorsApi.isConfigured()) {
@@ -40,6 +48,9 @@ class ScrapeVideoOwnershipImpl implements SocialVideoOwnership {
                             + " в профиле: ролик должен быть выложен с подключённого аккаунта");
         }
 
+        // Первый платный запрос расчёта и подачи: дальше по той же ссылке идут просмотры и профиль.
+        // Лимит здесь — до любого похода в ScrapeCreators, иначе скрипт с ссылками выжигает кредиты
+        rateLimiter.acquireVideoCheck(creator.getId());
         ScrapeVideo video;
         try {
             video = scrapeCreatorsApi.video(platform, videoUrl);

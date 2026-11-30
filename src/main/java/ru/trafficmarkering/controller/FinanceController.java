@@ -21,6 +21,7 @@ import ru.trafficmarkering.dto.transfer.TransferRejectRequestDTO;
 import ru.trafficmarkering.dto.transfer.TransferSentRequestDTO;
 import ru.trafficmarkering.dto.wallet.OperationDetailDTO;
 import ru.trafficmarkering.dto.wallet.OperationRowDTO;
+import ru.trafficmarkering.dto.wallet.TopUpConfirmRequestDTO;
 import ru.trafficmarkering.dto.wallet.WalletDTO;
 import ru.trafficmarkering.dto.wallet.WalletOperationRequestDTO;
 import ru.trafficmarkering.model.wallet.WalletTransactionStatus;
@@ -59,14 +60,19 @@ public class FinanceController {
 
     @Operation(summary = "Все операции по всем кошелькам",
             description = "Одна таблица: пополнения, резервы, начисления креаторам и выводы; у каждой строки "
-                    + "откуда → куда, сумма и статус. Фильтры необязательны; новые сверху",
+                    + "откуда → куда, сумма и статус. Фильтры необязательны и применяются в базе; новые сверху. "
+                    + "Без limit — весь журнал, как раньше. С limit — страница не больше 2000 строк; следующая — с "
+                    + "before=publicId последней полученной строки. Пришло меньше limit — дальше строк нет. "
+                    + "400 — limit вне 1…2000 или операции before нет",
             security = @SecurityRequirement(name = "Bearer"))
     @GetMapping("/operations")
     public ResponseEntity<List<OperationRowDTO>> financeOperations(
             @RequestParam(value = "userId", required = false) Long userId,
             @RequestParam(value = "type", required = false) WalletTransactionType type,
-            @RequestParam(value = "status", required = false) WalletTransactionStatus status) {
-        return ResponseEntity.ok(walletService.operations(userId, type, status));
+            @RequestParam(value = "status", required = false) WalletTransactionStatus status,
+            @RequestParam(value = "before", required = false) String before,
+            @RequestParam(value = "limit", required = false) Integer limit) {
+        return ResponseEntity.ok(walletService.operations(userId, type, status, before, limit));
     }
 
     @Operation(summary = "Операция целиком",
@@ -81,7 +87,7 @@ public class FinanceController {
     @Operation(summary = "Отклонить пополнение, вывод или выплату",
             description = "Пока операция открыта (PENDING или SENT): владелец кошелька видит причину. "
                     + "По выводу и выплате деньги возвращаются в кошелёк; по заявке на пополнение ничего не зачислялось, "
-                    + "она просто закрывается",
+                    + "она просто закрывается. 409 — выплату в PENDING взял в работу другой финансист",
             security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/operations/{publicId}/reject")
     public ResponseEntity<OperationDetailDTO> rejectOperation(@PathVariable("publicId") String publicId,
@@ -98,12 +104,19 @@ public class FinanceController {
     }
 
     @Operation(summary = "Подтвердить поступление по заявке на пополнение",
-            description = "Пока заявка открыта (PENDING или SENT): USDT пришли на адрес платформы, "
-                    + "сумма зачисляется на баланс заказчика, заявка переходит в CONFIRMED",
+            description = "Пока заявка открыта (PENDING, SENT) или просрочена (EXPIRED): USDT пришли на адрес "
+                    + "платформы, сумма зачисляется на баланс заказчика, заявка переходит в CONFIRMED. Тело "
+                    + "необязательно: {txId} — хеш перевода, который финансист нашёл сам (или ссылка tronscan); "
+                    + "без него берётся хеш из заявки, а в txId заявки сохраняется проверенный хеш. "
+                    + "400 — txId не похож на хеш TRON или хеша нет вовсе при включённом "
+                    + "wallet.top-up-confirm-requires-tx-id; 409 — этот хеш уже зачислен по другой заявке "
+                    + "или указан в другой, ещё не проверенной (номер заявки — в сообщении)",
             security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/top-ups/{publicId}/confirm")
-    public ResponseEntity<OperationDetailDTO> confirmTopUp(@PathVariable("publicId") String publicId) {
-        return ResponseEntity.ok(transferService.confirmTopUp(publicId));
+    public ResponseEntity<OperationDetailDTO> confirmTopUp(
+            @PathVariable("publicId") String publicId,
+            @Valid @RequestBody(required = false) TopUpConfirmRequestDTO request) {
+        return ResponseEntity.ok(transferService.confirmTopUp(publicId, request));
     }
 
     @Operation(summary = "Вывести заказчику из кошелька",
@@ -124,9 +137,21 @@ public class FinanceController {
         return ResponseEntity.ok(transferService.payouts());
     }
 
+    @Operation(summary = "Взять выплату в работу",
+            description = "Только из PENDING, до перевода USDT: финансист становится исполнителем (processedByName), "
+                    + "и креатор больше не может отменить заявку и вернуть сумму в баланс. Повторный вызов тем же "
+                    + "финансистом ничего не меняет; 409 — заявка не в PENDING или её уже взял другой финансист",
+            security = @SecurityRequirement(name = "Bearer"))
+    @PostMapping("/payouts/{publicId}/take")
+    public ResponseEntity<OperationDetailDTO> takePayout(@PathVariable("publicId") String publicId) {
+        return ResponseEntity.ok(transferService.takePayout(publicId));
+    }
+
     @Operation(summary = "Отметить выплату отправленной",
             description = "Только из PENDING. Номер транзакции и скриншоты обязательны; "
-                    + "заявка переходит в SENT и ждёт подтверждения креатора",
+                    + "заявка переходит в SENT и ждёт подтверждения креатора. Взять заявку в работу заранее "
+                    + "пока не обязательно: исполнителем становится тот, кто отметил отправку. 409 — заявку "
+                    + "взял в работу другой финансист",
             security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/payouts/{publicId}/sent")
     public ResponseEntity<OperationDetailDTO> markPayoutSent(@PathVariable("publicId") String publicId,

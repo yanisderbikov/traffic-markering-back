@@ -18,6 +18,8 @@ import ru.trafficmarkering.service.wallet.WalletLedger;
 import ru.trafficmarkering.util.MoneyUtil;
 import ru.trafficmarkering.util.PublicIdGenerator;
 
+import java.util.function.LongSupplier;
+
 @Service
 @RequiredArgsConstructor
 class WalletLedgerImpl implements WalletLedger {
@@ -30,13 +32,23 @@ class WalletLedgerImpl implements WalletLedger {
     @Override
     public Wallet walletOf(User owner) {
         return getterWallet.getByUserId(owner.getId())
-                .orElseGet(() -> saverWallet.save(Wallet.builder().user(owner).build()));
+                .orElseGet(() -> {
+                    saverWallet.createIfAbsent(owner.getId());
+                    return getterWallet.getByUserId(owner.getId()).orElseThrow(() -> missing(owner));
+                });
     }
 
     @Override
     public Wallet lockWallet(User owner) {
         return getterWallet.getByUserIdForUpdate(owner.getId())
-                .orElseGet(() -> saverWallet.save(Wallet.builder().user(owner).build()));
+                .orElseGet(() -> {
+                    saverWallet.createIfAbsent(owner.getId());
+                    return getterWallet.getByUserIdForUpdate(owner.getId()).orElseThrow(() -> missing(owner));
+                });
+    }
+
+    private static IllegalStateException missing(User owner) {
+        return new IllegalStateException("Кошелёк пользователя " + owner.getId() + " не создался");
     }
 
     @Override
@@ -93,7 +105,7 @@ class WalletLedgerImpl implements WalletLedger {
                     "Операция уже закрыта: " + transaction.getStatus().getDescription().toLowerCase());
         }
         Wallet wallet = lockWalletOf(transaction);
-        long next = wallet.balance() - transaction.amount();
+        long next = exact(() -> Math.subtractExact(wallet.balance(), transaction.amount()));
         if (next < 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Нельзя отменить: деньги уже распределены, свободно " + MoneyUtil.formatRubles(wallet.balance())
@@ -112,7 +124,7 @@ class WalletLedgerImpl implements WalletLedger {
     }
 
     private long apply(Wallet wallet, long signedAmountKopecks) {
-        long next = wallet.balance() + signedAmountKopecks;
+        long next = exact(() -> Math.addExact(wallet.balance(), signedAmountKopecks));
         if (next < 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Свободных средств не хватает: доступно " + MoneyUtil.formatRubles(wallet.balance())
@@ -121,5 +133,14 @@ class WalletLedgerImpl implements WalletLedger {
         wallet.setBalanceKopecks(next);
         saverWallet.save(wallet);
         return next;
+    }
+
+    /** Переполненный long выглядел бы как «не хватает денег» или, хуже, как отрицательный баланс — отвечаем 400 */
+    private static long exact(LongSupplier arithmetic) {
+        try {
+            return arithmetic.getAsLong();
+        } catch (ArithmeticException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Сумма вне допустимых пределов");
+        }
     }
 }

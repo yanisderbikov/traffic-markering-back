@@ -108,10 +108,17 @@ class ApplicationServiceImpl implements ApplicationService {
         if (rawVideoUrl == null) {
             Optional<Application> inProgress = getterApplication.getInProgress(campaign.getId(), creator.getId());
             if (inProgress.isPresent()) {
-                return toDto(inProgress.get());
+                return toDtoFor(inProgress.get(), creator);
             }
         }
         requireVideoLimitNotReached(campaign, creator);
+        // Новый отклик на объявление без остатка бюджета — работа бесплатно: начисление будет 0. Доска такие
+        // объявления уже не показывает и карточка отдаёт acceptingApplications=false, но вкладка, открытая раньше,
+        // или прямой вызов API оффер брали. Уже взятый в работу отклик (выше) по-прежнему возвращается
+        if (campaign.remainingKopecks() <= 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Бюджет объявления исчерпан — новые отклики не принимаются");
+        }
 
         Application application = Application.builder()
                 .publicId(PublicIdGenerator.generateUnique(getterApplication::existsByPublicId))
@@ -137,7 +144,8 @@ class ApplicationServiceImpl implements ApplicationService {
             captureViews(saved);
             notifications.submitted(saved);
         }
-        return toDto(saved);
+        // Замер при подаче уже прогнал антифрод: баллы и правила креатору не показываем
+        return toDtoFor(saved, creator);
     }
 
     @Override
@@ -167,7 +175,7 @@ class ApplicationServiceImpl implements ApplicationService {
         saverApplication.save(application);
         captureViews(application);
         notifications.submitted(application);
-        return toDto(requireApplication(id));
+        return toDtoFor(requireApplication(id), creator);
     }
 
     @Override
@@ -210,12 +218,66 @@ class ApplicationServiceImpl implements ApplicationService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Заказчик может только одобрить, отклонить или завершить отклик");
         }
-        if (application.getStatus() == ApplicationStatus.IN_PROGRESS) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Креатор ещё не приложил ролик");
-        }
+        requireCustomerTransition(application, request.getStatus(), customer);
 
         decide(application, request, customer);
-        return toDto(requireApplication(id));
+        return toDtoFor(requireApplication(id), customer);
+    }
+
+    /**
+     * Отказ окончателен для заказчика: ключ ролика после него свободен, креатор мог подать ролик заново, и возврат
+     * старого отклика в оплату обошёл бы и проверку дублей, и лимит роликов, и решение модератора. Ошибочный отказ
+     * исправляет поддержка — см. requireRestorable.
+     * Отклонить одобренный ролик можно, пока по нему ничего не ушло в кошелёк креатора: зачисленное не списывается.
+     */
+    private void requireCustomerTransition(Application application, ApplicationStatus next, User decider) {
+        ApplicationStatus current = application.getStatus();
+        if (current == ApplicationStatus.IN_PROGRESS) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Креатор ещё не приложил ролик");
+        }
+        if (current == ApplicationStatus.REJECTED) {
+            requireRestorable(application, next, decider);
+            return;
+        }
+        long credited = application.getCreditedKopecks() != null ? application.getCreditedKopecks() : 0L;
+        if (next == ApplicationStatus.REJECTED && credited > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "По ролику уже зачислены деньги креатору — отклонить его нельзя. "
+                            + "Если просмотры накручены, напишите в поддержку");
+        }
+    }
+
+    /**
+     * Подать отклонённый ролик заново креатор может не всегда: объявление на паузе, завершено или истекло,
+     * а работу «ссылка и промокод» старше недели с публикации не примут. Поэтому ошибочный отказ возвращает
+     * в оплату админ — с теми проверками, которые прошёл бы ролик при новой подаче: тот же ролик не подан
+     * заново (иначе его оплатили бы дважды) и лимит роликов креатора по объявлению не выбран.
+     */
+    private void requireRestorable(Application application, ApplicationStatus next, User decider) {
+        if (!decider.getRole().isAdmin()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Ролик уже отклонён — решение не меняется. Если отклонили по ошибке, напишите в поддержку");
+        }
+        if (next == ApplicationStatus.REJECTED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Ролик уже отклонён");
+        }
+        if (application.getVideoKey() != null) {
+            getterApplication.getActiveByVideoKey(application.getVideoKey()).ifPresent(existing -> {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Этот ролик уже подан заново — отклик " + existing.getPublicId()
+                                + ": решение принимайте по нему");
+            });
+        }
+        Campaign campaign = application.getCampaign();
+        if (campaign.limitsVideosPerCreator()) {
+            long submitted = getterApplication.countActiveByCampaignIdAndCreatorId(campaign.getId(),
+                    application.getCreator().getId());
+            if (submitted >= campaign.getMaxVideosPerCreator()) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Креатор уже выбрал лимит роликов по объявлению (" + campaign.getMaxVideosPerCreator()
+                                + ") — вернуть отклонённый в оплату нельзя");
+            }
+        }
     }
 
     @Override
@@ -265,7 +327,9 @@ class ApplicationServiceImpl implements ApplicationService {
         if (status == ApplicationStatus.REJECTED && reason == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Укажите причину отказа: её увидит креатор");
         }
-        if (application.getStatus() == ApplicationStatus.PENDING || status == ApplicationStatus.REJECTED) {
+        // Возврат отклонённого в оплату — тоже решение: подпись того, кто отклонял, к нему уже не относится
+        if (application.getStatus() == ApplicationStatus.PENDING || application.getStatus() == ApplicationStatus.REJECTED
+                || status == ApplicationStatus.REJECTED) {
             application.setModeratedAt(Instant.now());
             application.setModeratedBy(moderator);
             if (moderator != null) {
@@ -369,6 +433,10 @@ class ApplicationServiceImpl implements ApplicationService {
                              String contentTopic) {
         // Тематику проверяем до ролика: ошибку выбора креатор увидит сразу, без похода на площадку
         ContentTopics.choose(application, campaign, contentTopic);
+        if (!campaign.hasContentRates()) {
+            // Ставку фиксируем и без тематик: правка объявления не должна задним числом менять оплату поданного ролика
+            application.setBaseRateKopecks(campaign.getRatePerThousandKopecks());
+        }
         videoChecks.attach(application, campaign, creator, rawVideoUrl);
         application.setStatus(ApplicationStatus.PENDING);
     }
@@ -437,6 +505,19 @@ class ApplicationServiceImpl implements ApplicationService {
     private ApplicationDTO toDto(Application application) {
         return placementDtos.attach(ApplicationDTO.from(application, creatorProfile(application.getCreator().getId())),
                 application);
+    }
+
+    /**
+     * Ответ ручки под того, кто смотрит, как в списках: креатору — только вердикт антифрода без баллов и правил,
+     * заказчику — без имени менеджера, который решал. Админу — всё.
+     */
+    private ApplicationDTO toDtoFor(Application application, User viewer) {
+        ApplicationDTO dto = toDto(application);
+        if (viewer.getRole().isAdmin()) {
+            return dto;
+        }
+        boolean ownCreator = Objects.equals(application.getCreator().getId(), viewer.getId());
+        return ownCreator ? dto.forCreator() : dto.withoutModerator();
     }
 
     /**

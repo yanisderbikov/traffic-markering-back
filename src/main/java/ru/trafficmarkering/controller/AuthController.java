@@ -116,7 +116,8 @@ public class AuthController {
 
     @Operation(summary = "Привязать Telegram после входа по почте",
             description = "Для ответа NEED_EMAIL: человек подтвердил Telegram в боте, но учётки у него не было "
-                    + "под этим Telegram — после входа по почте он привязывается к ней",
+                    + "под этим Telegram — после входа по почте он привязывается к ней, на почту уходит письмо о привязке. "
+                    + "410 — ссылка устарела; 409 — к учётке уже привязан другой Telegram (сначала отвязать в профиле)",
             security = @SecurityRequirement(name = "Bearer"))
     @PostMapping("/telegram/attach")
     public ResponseEntity<Map<String, String>> telegramAttach(@Valid @RequestBody TelegramAuthSecretDTO request) {

@@ -26,6 +26,7 @@ import ru.trafficmarkering.repository.GetterWallet;
 import ru.trafficmarkering.repository.GetterWalletTransaction;
 import ru.trafficmarkering.repository.SaverTransfer;
 import ru.trafficmarkering.repository.UserRepository;
+import ru.trafficmarkering.repository.WalletTransactionFilter;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.partner.ReferralRewardService;
 import ru.trafficmarkering.service.wallet.OperationReader;
@@ -36,7 +37,6 @@ import java.time.Instant;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -45,6 +45,9 @@ import java.util.stream.Collectors;
 class WalletServiceImpl implements WalletService {
 
     private static final Set<Role> CUSTOMER_WALLET_ROLES = EnumSet.of(Role.CUSTOMER, Role.ADMIN, Role.SUPER_ADMIN);
+
+    /** Сколько строк журнала финансиста можно попросить за раз */
+    static final int OPERATIONS_MAX_LIMIT = 2000;
 
     private final WalletLedger ledger;
     private final OperationReader operationReader;
@@ -182,15 +185,24 @@ class WalletServiceImpl implements WalletService {
 
     @Override
     @Transactional(readOnly = true)
-    public List<OperationRowDTO> operations(Long userId, WalletTransactionType type, WalletTransactionStatus status) {
+    public List<OperationRowDTO> operations(Long userId, WalletTransactionType type, WalletTransactionStatus status,
+                                            String before, Integer limit) {
         currentUserService.require(Role.FINANCE_MANAGER);
-        List<WalletTransaction> transactions = getterWalletTransaction.getAllWithDetails().stream()
-                .filter(transaction -> userId == null
-                        || Objects.equals(transaction.getWallet().getUser().getId(), userId))
-                .filter(transaction -> type == null || transaction.getType() == type)
-                .filter(transaction -> status == null || transaction.getStatus() == status)
-                .toList();
-        return operationReader.rows(transactions);
+        // Без limit — весь журнал, как раньше: текущий фронт фильтрует и ищет у себя и молча потерял бы строки
+        // старше страницы. Постраничный режим включается, когда фронт начнёт передавать limit и before
+        if (limit != null && (limit < 1 || limit > OPERATIONS_MAX_LIMIT)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "limit — от 1 до " + OPERATIONS_MAX_LIMIT + " строк");
+        }
+        WalletTransaction cursor = null;
+        if (before != null && !before.isBlank()) {
+            cursor = getterWalletTransaction.getByPublicIdWithDetails(before)
+                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                            "before: операция " + before.trim() + " не найдена"));
+        }
+        // Все фильтры и размер страницы — в одном запросе к базе, а не фильтр всего журнала в памяти
+        return operationReader.rows(getterWalletTransaction.search(new WalletTransactionFilter(userId, type, status,
+                cursor != null ? cursor.getCreatedAt() : null, cursor != null ? cursor.getId() : null, limit)));
     }
 
     @Override

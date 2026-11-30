@@ -38,7 +38,7 @@ public record CampaignDTO(
         @Schema(description = "Сколько роликов может подать один креатор; null — без ограничения") Integer maxVideosPerCreator,
         @Schema(description = "С какого момента принимаются отклики, ISO-8601; null — сразу") String startsAt,
         @Schema(description = "До какого момента принимаются отклики, ISO-8601; null — бессрочно") String endsAt,
-        @Schema(description = "Принимает ли объявление отклики прямо сейчас: статус ACTIVE и период действия не истёк") boolean acceptingApplications,
+        @Schema(description = "Принимает ли объявление новые отклики прямо сейчас: статус ACTIVE, период действия не истёк и бюджет не исчерпан. false — кнопку отклика блокировать") boolean acceptingApplications,
         @Schema(description = "Материалы для креатора в порядке показа") List<CampaignMaterialDTO> materials,
         @Schema(description = "Как платит объявление: CONTINUOUS — за просмотры на момент подачи ролика, SNAPSHOT — «ссылка и промокод»") String paymentModel,
         @Schema(description = "Человекочитаемый способ оплаты") String paymentModelDescription,
@@ -100,7 +100,7 @@ public record CampaignDTO(
                 campaign.getMaxVideosPerCreator(),
                 campaign.getStartsAt() != null ? campaign.getStartsAt().toString() : null,
                 campaign.getEndsAt() != null ? campaign.getEndsAt().toString() : null,
-                campaign.acceptsApplicationsAt(Instant.now()),
+                acceptsNewApplications(campaign),
                 materials,
                 campaign.paymentModel().name(),
                 campaign.paymentModel().getDescription(),
@@ -121,6 +121,14 @@ public record CampaignDTO(
                 totalViews,
                 campaign.getCreatedAt() != null ? campaign.getCreatedAt().toString() : null,
                 campaign.getUpdatedAt() != null ? campaign.getUpdatedAt().toString() : null);
+    }
+
+    /**
+     * Исчерпанный бюджет — новый отклик ничего не заработает: ролик одобрят с начислением 0.
+     * Статус при этом не меняется — бюджет может освободиться (отказ, правка суммы), и отклики вернутся.
+     */
+    private static boolean acceptsNewApplications(Campaign campaign) {
+        return campaign.acceptsApplicationsAt(Instant.now()) && campaign.remainingKopecks() > 0;
     }
 
     /** Для публичной страницы: ссылку и промокод креатор получает, когда берёт оффер в работу. */

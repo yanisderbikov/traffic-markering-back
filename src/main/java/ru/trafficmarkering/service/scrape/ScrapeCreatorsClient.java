@@ -11,6 +11,7 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientResponseException;
 import org.springframework.web.util.UriComponentsBuilder;
 import ru.trafficmarkering.service.http.JsonNode;
+import ru.trafficmarkering.service.http.UrlSecrets;
 
 import java.net.URI;
 import java.util.HashMap;
@@ -79,8 +80,10 @@ public class ScrapeCreatorsClient {
             }
             throw new ScrapeCreatorsException(status, reason, e);
         } catch (Exception e) {
-            log.warn("ScrapeCreators {} не ответил: {}", path, e.getMessage());
-            throw new ScrapeCreatorsException(0, "ScrapeCreators не ответил: " + e.getMessage(), e);
+            // В сообщении таймаута — адрес запроса целиком, а сообщение уходит дальше в логи вызывающих
+            String reason = UrlSecrets.mask(e.getMessage());
+            log.warn("ScrapeCreators {} не ответил: {}", path, reason);
+            throw new ScrapeCreatorsException(0, "ScrapeCreators не ответил: " + reason, e);
         }
 
         if (body == null || body.isEmpty()) {
