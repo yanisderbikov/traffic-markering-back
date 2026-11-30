@@ -4,6 +4,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.PositiveOrZero;
 import jakarta.validation.constraints.Size;
@@ -30,6 +31,14 @@ import java.util.Set;
         + "заголовок, описание, фотография, тематика, площадки, ставка, бюджет и порог вывода")
 public class CampaignCreateUpdateRequestDTO {
 
+    /**
+     * Потолки денежных полей — с запасом на порядки выше реальных (ставки — сотни рублей за 1000, бюджеты —
+     * до миллионов). Нужны не для бизнес-правил, а чтобы views × ставка / 1000 и суммы бюджетов
+     * не переполняли long: переполнение молча даёт отрицательное начисление и роняет пересчёт объявления.
+     */
+    public static final long MAX_RATE_PER_THOUSAND_KOPECKS = 100_000_000L;
+    public static final long MAX_AMOUNT_KOPECKS = 1_000_000_000_000L;
+
     @Size(max = 255, message = "Заголовок не длиннее 255 символов")
     @Schema(description = "Заголовок объявления; обязателен для запуска", example = "Обзор приложения для доставки еды")
     private String title;
@@ -46,28 +55,30 @@ public class CampaignCreateUpdateRequestDTO {
     private String topic;
 
     @Positive(message = "Ставка должна быть больше нуля")
+    @Max(value = MAX_RATE_PER_THOUSAND_KOPECKS, message = "Ставка — не больше 1 000 000 ₽ за 1000 просмотров")
     @Schema(description = "Ставка за 1000 просмотров, в копейках; обязательна для запуска", example = "35000")
     private Long ratePerThousandKopecks;
 
-    @Valid
     @Size(max = CampaignContentRate.MAX_COUNT, message = "Не больше 20 тематик со своими ставками")
     @Schema(description = "Несколько тематик со своими ставками: креатор при подаче выбирает тематику, ролик считается по её ставке. "
             + "Пусто или null — одна ставка ratePerThousandKopecks на все ролики; если задано, ratePerThousandKopecks "
             + "становится наибольшей из ставок")
-    private List<CampaignContentRateDTO> contentRates;
+    private List<@NotNull(message = "Пустая тематика в списке ставок") @Valid CampaignContentRateDTO> contentRates;
 
     @PositiveOrZero(message = "Бюджет не может быть отрицательным")
+    @Max(value = MAX_AMOUNT_KOPECKS, message = "Бюджет — не больше 10 млрд ₽")
     @Schema(description = "Выделенный бюджет, в копейках; обязателен для запуска", example = "5000000")
     private Long budgetKopecks;
 
     @Positive(message = "Порог вывода должен быть больше нуля")
+    @Max(value = MAX_AMOUNT_KOPECKS, message = "Порог вывода — не больше 10 млрд ₽")
     @Schema(description = "С какой накопленной по объявлению суммы креатор может выводить заработанное, в копейках; "
             + "обязателен для запуска", example = "300000")
     private Long minPayoutKopecks;
 
     @Schema(description = "Площадки, с которых заказчик принимает ролики: INSTAGRAM, TIKTOK, YOUTUBE_SHORTS; "
             + "для запуска нужна хотя бы одна", example = "[\"TIKTOK\", \"YOUTUBE_SHORTS\"]")
-    private Set<Platform> platforms;
+    private Set<@NotNull(message = "Пустая площадка в списке") Platform> platforms;
 
     @Schema(description = "Регион, просмотры из которого оплачиваются: CIS (СНГ), WORLD (весь мир); "
             + "null — весь мир", example = "CIS")
@@ -114,11 +125,15 @@ public class CampaignCreateUpdateRequestDTO {
     private String promoBenefit;
 
     @PositiveOrZero(message = "Надбавка за ссылку не может быть отрицательной")
+    @Max(value = MAX_RATE_PER_THOUSAND_KOPECKS,
+            message = "Надбавка за ссылку — не больше 1 000 000 ₽ за 1000 просмотров")
     @Schema(description = "SNAPSHOT: надбавка к базовой ставке за ссылку в профиле, в копейках за 1000 просмотров; "
             + "0 или null — не предлагается", example = "30000")
     private Long linkBonusPerThousandKopecks;
 
     @PositiveOrZero(message = "Надбавка за промокод не может быть отрицательной")
+    @Max(value = MAX_RATE_PER_THOUSAND_KOPECKS,
+            message = "Надбавка за промокод — не больше 1 000 000 ₽ за 1000 просмотров")
     @Schema(description = "SNAPSHOT: надбавка к базовой ставке за промокод в закрепе, в копейках за 1000 просмотров; "
             + "0 или null — не предлагается", example = "20000")
     private Long promoBonusPerThousandKopecks;
@@ -129,14 +144,14 @@ public class CampaignCreateUpdateRequestDTO {
     private Integer placementRetentionDays;
 
     @Positive(message = "Потолок за ролик должен быть больше нуля")
+    @Max(value = MAX_AMOUNT_KOPECKS, message = "Потолок за ролик — не больше 10 млрд ₽")
     @Schema(description = "SNAPSHOT: потолок вознаграждения за один ролик, в копейках; null — без потолка",
             example = "1000000")
     private Long maxRewardPerVideoKopecks;
 
-    @Valid
     @Size(max = 10, message = "Не больше 10 материалов")
     @Schema(description = "Материалы для креатора: файлы и ссылки, в порядке показа; null — без материалов")
-    private List<CampaignMaterialRequestDTO> materials;
+    private List<@NotNull(message = "Пустой материал в списке") @Valid CampaignMaterialRequestDTO> materials;
 
     /** null — при создании берётся DRAFT, при обновлении статус не трогаем. */
     @Schema(description = "Статус; null — не менять (при создании DRAFT)", example = "ACTIVE")
