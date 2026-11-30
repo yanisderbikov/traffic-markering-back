@@ -3,12 +3,15 @@ package ru.trafficmarkering.service.auth.telegram;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
+import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.dto.notify.NotificationPayload;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.auth.TelegramAuth;
@@ -25,6 +28,7 @@ import ru.trafficmarkering.service.auth.telegram.TelegramAuthService.Step;
 import ru.trafficmarkering.service.auth.telegram.TelegramAuthService.TgUser;
 import ru.trafficmarkering.service.partner.PartnerService;
 import ru.trafficmarkering.service.studio.telegram.StudioBotInfo;
+import ru.trafficmarkering.service.task.TaskAdder;
 import ru.trafficmarkering.service.user.AccountProvisioningService;
 
 import java.util.HashMap;
@@ -37,6 +41,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -56,6 +61,7 @@ class TelegramAuthServiceTest {
     @Mock private SaverCustomerProfile customerProfileSaver;
     @Mock private StudioBotInfo botInfo;
     @Mock private org.springframework.context.ApplicationEventPublisher events;
+    @Mock private TaskAdder tasks;
 
     private final Map<String, TelegramAuth> authStore = new HashMap<>();
     private final Map<Long, User> userStore = new HashMap<>();
@@ -102,7 +108,7 @@ class TelegramAuthServiceTest {
 
         identity = new TelegramIdentity(profiles, users);
         service = new TelegramAuthService(auths, users, identity, jwt, provisioning, partners, creatorProfiles,
-                creatorProfileSaver, customerProfiles, customerProfileSaver, botInfo, events);
+                creatorProfileSaver, customerProfiles, customerProfileSaver, botInfo, events, tasks);
         ReflectionTestUtils.setField(service, "siteUrl", "https://site.example/");
     }
 
@@ -289,5 +295,74 @@ class TelegramAuthServiceTest {
         assertThat(result.status()).isEqualTo("NEED_EMAIL");
         assertThat(service.attach(result.secret(), owner)).isEqualTo("@anya");
         assertThat(identity.userOf(555L)).contains(owner);
+    }
+
+    @Test
+    void attachDoesNotReplaceTelegramAlreadyLinkedToAccount() {
+        User owner = emailUser();
+        // Автор ссылки нажал в боте «У меня есть аккаунт» и прислал ссылку на сайт владельцу учётки
+        TgUser stranger = new TgUser(777L, null, "Offer Support", null);
+        var step = service.openFromBot(stranger, null);
+        var link = service.decide(step.authId(), "have", stranger);
+        assertThat(link.step()).isEqualTo(Step.EMAIL_LINK);
+        String secret = link.url().substring(link.url().indexOf('#') + 1);
+        assertThat(service.poll(secret).status()).isEqualTo("NEED_EMAIL");
+
+        assertThatThrownBy(() -> service.attach(secret, owner))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT))
+                .hasMessageContaining("другой Telegram");
+        assertThat(identity.userOf(555L)).contains(owner);
+        assertThat(identity.userOf(777L)).isEmpty();
+        verify(events, never()).publishEvent(any());
+        verify(tasks, never()).addTask(any());
+    }
+
+    @Test
+    void attachOfTheSameTelegramIsNotAConflict() {
+        var result = service.webApp(new TelegramInitData.Launch(tg, null), "have", null);
+        User owner = emailUser();
+        assertThat(service.attach(result.secret(), owner)).isEqualTo("@anya");
+        assertThat(identity.userOf(555L)).contains(owner);
+        // Привязка не новая — письмо владельцу не нужно
+        verify(tasks, never()).addTask(any());
+    }
+
+    @Test
+    void attachWarnsAccountOwnerByEmail() {
+        User owner = users.save(User.builder().username("boss@example.com").name("Босс").role(Role.CUSTOMER).build());
+        TgUser noNick = new TgUser(777L, null, "Offer Support", null);
+        var result = service.webApp(new TelegramInitData.Launch(noNick, null), "have", null);
+        service.attach(result.secret(), owner);
+
+        ArgumentCaptor<Object> task = ArgumentCaptor.forClass(Object.class);
+        verify(tasks).addTask(task.capture());
+        assertThat(task.getValue()).isInstanceOfSatisfying(NotificationPayload.class, message -> {
+            // Только на почту: привязанный Telegram может оказаться чужим
+            assertThat(message.getChatId()).isNull();
+            assertThat(message.getEmail()).isEqualTo("boss@example.com");
+            assertThat(message.getText()).contains("«Offer Support» (id 777)", "не вы");
+        });
+    }
+
+    @Test
+    void siteRegistrationShowsRequestingDeviceInBot() {
+        var start = service.start(Role.CREATOR, null, "Chrome, Windows");
+        var opened = service.openFromSite(idOf(start.url()), tg);
+        assertThat(opened.step()).isEqualTo(Step.CHOOSE_ACCOUNT);
+        assertThat(opened.clientInfo()).isEqualTo("Chrome, Windows");
+    }
+
+    @Test
+    void siteLoginFallingBackToRegistrationKeepsDevice() {
+        User owner = emailUser();
+        var start = service.start(null, null, "Safari, iOS");
+        var opened = service.openFromSite(idOf(start.url()), tg);
+        assertThat(opened.step()).isEqualTo(Step.CONFIRM_LOGIN);
+        // Пока бот ждал «Войти», Telegram отвязали — бот предлагает завести учётку, устройство не теряется
+        identity.detach(owner);
+        var choose = service.decide(opened.authId(), "ok", tg);
+        assertThat(choose.step()).isEqualTo(Step.CHOOSE_ACCOUNT);
+        assertThat(choose.clientInfo()).isEqualTo("Safari, iOS");
     }
 }

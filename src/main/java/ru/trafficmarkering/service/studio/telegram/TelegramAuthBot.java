@@ -17,6 +17,7 @@ import ru.trafficmarkering.service.auth.telegram.TelegramAuthService.TgUser;
 import ru.trafficmarkering.service.auth.telegram.TelegramIdentity;
 import ru.trafficmarkering.service.auth.telegram.TelegramLinkedEvent;
 
+import java.net.URI;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -142,9 +143,11 @@ public class TelegramAuthBot {
             case CONFIRM_LOGIN -> send(chatId, messageId, "🔐 <b>Вход на сайт Offer</b>\n\n"
                     + "Аккаунт: <b>" + escape(step.user().getName()) + "</b>" + account(step.user()) + "\n"
                     + (step.clientInfo() != null ? "Устройство: " + escape(step.clientInfo()) + "\n" : "")
-                    + "\nЕсли вы не нажимали «Войти через Telegram» на сайте — нажмите «Это не я».",
+                    + "\nЕсли вы не нажимали «Войти через Telegram» на сайте" + siteHost()
+                    + " — нажмите «Это не я».",
                     keyboard(List.of(List.of(button("✅ Войти", cb(step, "ok")), button("Это не я", cb(step, "no"))))));
-            case CHOOSE_ACCOUNT -> send(chatId, messageId, chooseText(step), chooseMarkup(step, fromSite));
+            case CHOOSE_ACCOUNT -> send(chatId, messageId,
+                    chooseText(step) + (fromSite ? siteRequestWarning(step) : ""), chooseMarkup(step, fromSite));
             case SITE_LOGGED_IN -> send(chatId, messageId, "✅ Готово — вы вошли на сайт как <b>"
                     + escape(step.user().getName()) + "</b>. Вернитесь во вкладку браузера.\n\n"
                     + (ru.trafficmarkering.service.studio.StudioService.allowed(step.user())
@@ -180,6 +183,30 @@ public class TelegramAuthBot {
                 + "• Уже есть аккаунт с почтой — нажмите «У меня есть аккаунт»: войдёте по почте, "
                 + "и Telegram привяжется к нему.\n"
                 + "• Впервые здесь — создайте аккаунт одной кнопкой, почта не нужна.";
+    }
+
+    /**
+     * Регистрация по ссылке с сайта: токен новой учётки получит браузер, с которого начали вход, а не этот чат.
+     * Если ссылку прислал кто-то другой, отличить его попытку от своей можно только по устройству и адресу сайта.
+     */
+    private String siteRequestWarning(BotStep step) {
+        return "\n\n🔐 <b>Запрос входа с сайта" + siteHost() + "</b>\n"
+                + (step.clientInfo() != null ? "Устройство: " + escape(step.clientInfo()) + "\n" : "")
+                + "Если это не вы (вы не нажимали «Войти через Telegram» на сайте) — нажмите «Отмена»: "
+                + "иначе в аккаунт войдёт тот, кто прислал вам ссылку.";
+    }
+
+    /** Адрес настоящего сайта: человек сверит его со страницей, где нажимал кнопку */
+    private String siteHost() {
+        if (siteUrl == null || siteUrl.isBlank()) {
+            return "";
+        }
+        try {
+            String host = URI.create(siteUrl.strip()).getHost();
+            return host == null ? "" : " " + escape(host);
+        } catch (IllegalArgumentException e) {
+            return "";
+        }
     }
 
     private static Map<String, Object> chooseMarkup(BotStep step, boolean fromSite) {
