@@ -2,6 +2,7 @@ package ru.trafficmarkering.service.social.impl;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.log4j.Log4j2;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
@@ -38,6 +39,7 @@ class ScrapeSocialVerificationServiceImpl implements SocialVerificationService {
     private final GetterSocialAccount getterSocialAccount;
     private final SaverSocialAccount saverSocialAccount;
     private final VerificationCodes verificationCodes;
+    private final VerificationRateLimiter rateLimiter;
 
     @Override
     public SocialVerificationDTO start(String platformSlug, String account) {
@@ -45,6 +47,7 @@ class ScrapeSocialVerificationServiceImpl implements SocialVerificationService {
         User user = currentUserService.require(Role.CREATOR);
         Platform platform = SocialPlatforms.require(platformSlug);
         ProfileRef ref = requireRef(platform, account);
+        rateLimiter.acquire(user.getId());
         ScrapeProfile profile = lookup(platform, ref);
         Optional<SocialAccount> existing = requireLinkable(platform, ref, profile, user);
 
@@ -70,6 +73,7 @@ class ScrapeSocialVerificationServiceImpl implements SocialVerificationService {
         User user = currentUserService.require(Role.CREATOR);
         Platform platform = SocialPlatforms.require(platformSlug);
         ProfileRef ref = requireRef(platform, account);
+        rateLimiter.acquire(user.getId());
         ScrapeProfile profile = lookup(platform, ref);
         Optional<SocialAccount> existing = requireLinkable(platform, ref, profile, user);
 
@@ -99,10 +103,29 @@ class ScrapeSocialVerificationServiceImpl implements SocialVerificationService {
         linked.setStatus(SocialAccountStatus.ACTIVE);
         linked.setLastSyncedAt(Instant.now());
 
-        SocialAccount saved = saverSocialAccount.save(linked);
+        SocialAccount saved;
+        try {
+            saved = saverSocialAccount.save(linked);
+        } catch (DataIntegrityViolationException e) {
+            return linkedConcurrently(platform, profile.externalId(), user);
+        }
         log.info("Креатор {} подтвердил кодом аккаунт {} ({}) на площадке {}",
                 user.getId(), saved.getExternalId(), saved.getUsername(), platform);
         return SocialAccountDTO.from(saved);
+    }
+
+    /**
+     * Двойной клик «Подтвердить»: оба запроса не нашли аккаунт, второй упёрся в уникальность.
+     * Аккаунт уже привязан первым запросом — отдаём его, а не 500.
+     */
+    private SocialAccountDTO linkedConcurrently(Platform platform, String externalId, User user) {
+        SocialAccount existing = getterSocialAccount.getByPlatformAndExternalId(platform, externalId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Аккаунт сейчас привязывается, обновите страницу"));
+        if (!existing.getUser().getId().equals(user.getId())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Этот аккаунт уже привязан к другому креатору");
+        }
+        return SocialAccountDTO.from(existing);
     }
 
     private void requireEnabled() {

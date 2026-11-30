@@ -38,8 +38,7 @@ class FraudCheckServiceImpl implements FraudCheckService {
                         .orElse(null)
                 : null;
 
-        FraudAssessment assessment = scorer.assess(application, application.getCampaign(), snapshots, followers,
-                Instant.now());
+        FraudAssessment assessment = scorer.assess(application, application.getCampaign(), snapshots, followers);
         FraudStatus before = application.fraudStatus();
         application.setFraudScore(assessment.score());
         application.setFraudFlags(assessment.flags());

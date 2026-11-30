@@ -39,7 +39,7 @@ class FraudScorerTest {
         last(snapshots).setAvgViewPercentage(65.0);
         last(snapshots).setTrafficSources(Map.of("SHORTS", 18_000L, "EXT_URL", 500L));
 
-        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, 3_000L, NOW);
+        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, 3_000L);
 
         assertThat(assessment.score()).isZero();
         assertThat(assessment.flags()).isEmpty();
@@ -54,7 +54,7 @@ class FraudScorerTest {
                 snapshot(application, NOW.minus(Duration.ofDays(2)), 52_000L),
                 snapshot(application, NOW.minus(Duration.ofDays(1)), 31_000L));
 
-        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, null, NOW);
+        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, null);
 
         assertThat(assessment.has(FraudScorer.VIEWS_DROPPED)).isTrue();
         assertThat(assessment.flags().get(0).detail()).contains("52 000").contains("31 000");
@@ -65,7 +65,7 @@ class FraudScorerTest {
     void videoOlderThanCampaignIsFlagged() {
         Application application = application(CAMPAIGN_CREATED.minus(Duration.ofDays(60)));
 
-        FraudAssessment assessment = scorer.assess(application, campaign, List.of(), null, NOW);
+        FraudAssessment assessment = scorer.assess(application, campaign, List.of(), null);
 
         assertThat(assessment.has(FraudScorer.OLD_VIDEO)).isTrue();
         assertThat(assessment.score()).isEqualTo(50);
@@ -75,7 +75,7 @@ class FraudScorerTest {
     void videoPublishedLongBeforeApplicationIsStale() {
         Application application = application(APPLIED.minus(Duration.ofDays(20)));
 
-        FraudAssessment assessment = scorer.assess(application, campaign, List.of(), null, NOW);
+        FraudAssessment assessment = scorer.assess(application, campaign, List.of(), null);
 
         assertThat(assessment.has(FraudScorer.STALE_VIDEO)).isTrue();
         assertThat(assessment.has(FraudScorer.OLD_VIDEO)).isFalse();
@@ -87,7 +87,7 @@ class FraudScorerTest {
         List<ApplicationViewSnapshot> snapshots = steadyGrowth(application, 100_000L, 10);
         last(snapshots).setLikes(100L);
 
-        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, 200L, NOW);
+        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, 200L);
 
         assertThat(assessment.has(FraudScorer.LOW_ENGAGEMENT)).isTrue();
         assertThat(assessment.has(FraudScorer.VIEWS_VS_FOLLOWERS)).isTrue();
@@ -102,7 +102,7 @@ class FraudScorerTest {
         last(snapshots).setLikes(0L);
         last(snapshots).setEngagedViews(0L);
 
-        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, 10L, NOW);
+        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, 10L);
 
         assertThat(assessment.flags()).isEmpty();
     }
@@ -121,9 +121,42 @@ class FraudScorerTest {
         }
         snapshots.add(snapshot(application, t.plus(Duration.ofHours(1)), views + 8_000L));
 
-        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, null, NOW);
+        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, null);
 
         assertThat(assessment.has(FraudScorer.VELOCITY_SPIKE)).isTrue();
+    }
+
+    /**
+     * Новых замеров после подачи может не быть: перепроверка той же истории спустя недели
+     * обязана дать тот же флаг, иначе подозрение снимается само и выплата размораживается.
+     */
+    @Test
+    void spikeStaysFlaggedWhenRecheckedLongAfterLastSnapshot() {
+        // Замеры сняты в сентябре, а перепроверка идёт сейчас — сильно позже недели
+        Instant captured = NOW.minus(Duration.ofDays(1));
+        Application application = application(captured.minus(Duration.ofDays(3)));
+        List<ApplicationViewSnapshot> snapshots = List.of(
+                snapshot(application, captured.minus(Duration.ofHours(2)), 10_000L),
+                snapshot(application, captured, 16_000L));
+
+        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, null);
+
+        assertThat(assessment.has(FraudScorer.VELOCITY_SPIKE)).isTrue();
+        assertThat(assessment.score()).isEqualTo(30);
+    }
+
+    @Test
+    void spikeOlderThanWeekBeforeLastSnapshotIsIgnored() {
+        Instant spike = NOW.minus(Duration.ofDays(9));
+        Application application = application(spike.minus(Duration.ofDays(3)));
+        List<ApplicationViewSnapshot> snapshots = List.of(
+                snapshot(application, spike.minus(Duration.ofHours(2)), 10_000L),
+                snapshot(application, spike, 16_000L),
+                snapshot(application, NOW.minus(Duration.ofDays(1)), 17_000L));
+
+        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, null);
+
+        assertThat(assessment.has(FraudScorer.VELOCITY_SPIKE)).isFalse();
     }
 
     @Test
@@ -136,7 +169,7 @@ class FraudScorerTest {
                 snapshot(application, NOW.minus(Duration.ofHours(3)), 9_000L),
                 snapshot(application, NOW.minus(Duration.ofHours(2)), 12_000L));
 
-        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, null, NOW);
+        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, null);
 
         assertThat(assessment.has(FraudScorer.VELOCITY_SPIKE)).isFalse();
     }
@@ -152,7 +185,7 @@ class FraudScorerTest {
         latest.setTrafficSources(Map.of("SHORTS", 5_000L, "EXT_URL", 40_000L, "ADVERTISING", 15_000L));
         latest.setCountryViews(Map.of("RU", 20_000L, "ZZ", 40_000L));
 
-        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, 50_000L, NOW);
+        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, 50_000L);
 
         assertThat(assessment.has(FraudScorer.LOW_RETENTION)).isTrue();
         assertThat(assessment.has(FraudScorer.REPLAY_HEAVY)).isTrue();
@@ -169,7 +202,7 @@ class FraudScorerTest {
         List<ApplicationViewSnapshot> snapshots = steadyGrowth(application, 30_000L, 10);
         last(snapshots).setAvgWatchSeconds(1.2);
 
-        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, null, NOW);
+        FraudAssessment assessment = scorer.assess(application, campaign, snapshots, null);
 
         assertThat(assessment.has(FraudScorer.LOW_RETENTION)).isTrue();
         assertThat(assessment.score()).isEqualTo(20);
