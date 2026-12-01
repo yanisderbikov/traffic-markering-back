@@ -64,6 +64,9 @@ class PlacementServiceImpl implements PlacementService {
     /** Запас на расхождение часов площадки и сервера при проверке «ролик выложен после взятия оффера» */
     static final Duration PUBLISHED_TOLERANCE = Duration.ofMinutes(10);
 
+    /** Ролик принимается, только пока с публикации прошло не больше недели — и при расчёте, и при подаче */
+    static final Duration MAX_VIDEO_AGE = Duration.ofDays(7);
+
     /** Автопроверка ссылки стоит кредит ScrapeCreators: чаще раза в минуту по одной работе не гоняем */
     static final Duration RECHECK_COOLDOWN = Duration.ofMinutes(1);
 
@@ -120,6 +123,7 @@ class PlacementServiceImpl implements PlacementService {
 
         ApplicationViewSnapshot snapshot = viewsSyncService.captureNow(application.getId()).snapshot();
         requirePublishedAfterTaking(application);
+        requireNotOlderThanMaxAge(application, Instant.now());
         if (application.link().state().selected()) {
             profileLinkChecker.check(application);
         }
@@ -153,6 +157,8 @@ class PlacementServiceImpl implements PlacementService {
         }
 
         Instant now = Instant.now();
+        // Расчёт живёт 15 минут: ролик мог «состариться» между расчётом и подачей
+        requireNotOlderThanMaxAge(application, now);
         if (withLink) {
             submitLink(application, Placements.proofKey(request.getLinkProofKey()), now);
         }
@@ -430,6 +436,21 @@ class PlacementServiceImpl implements PlacementService {
                     "Ролик опубликован раньше, чем вы взяли оффер: по этому объявлению принимаются только новые "
                             + "рекламные ролики");
         }
+    }
+
+    /**
+     * Ролик старше недели не принимаем: ровно 7 дней — ещё можно, позже — нет.
+     * Дату не отдала площадка — проверить нечем, подачу не блокируем (ролик всё равно смотрит модерация).
+     */
+    static void requireNotOlderThanMaxAge(Application application, Instant now) {
+        Instant published = application.getVideoPublishedAt();
+        if (published == null || !published.isBefore(now.minus(MAX_VIDEO_AGE))) {
+            return;
+        }
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "Ролик опубликован больше " + MAX_VIDEO_AGE.toDays() + " дней назад: принимаются только ролики, "
+                        + "с публикации которых прошло не больше " + MAX_VIDEO_AGE.toDays()
+                        + " дней. Выложите новый ролик и подайте его");
     }
 
     // ---- доступы и состояния ----

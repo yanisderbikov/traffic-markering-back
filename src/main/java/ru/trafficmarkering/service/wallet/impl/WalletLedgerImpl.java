@@ -30,13 +30,23 @@ class WalletLedgerImpl implements WalletLedger {
     @Override
     public Wallet walletOf(User owner) {
         return getterWallet.getByUserId(owner.getId())
-                .orElseGet(() -> saverWallet.save(Wallet.builder().user(owner).build()));
+                .orElseGet(() -> {
+                    saverWallet.createIfAbsent(owner.getId());
+                    return getterWallet.getByUserId(owner.getId()).orElseThrow(() -> missing(owner));
+                });
     }
 
     @Override
     public Wallet lockWallet(User owner) {
         return getterWallet.getByUserIdForUpdate(owner.getId())
-                .orElseGet(() -> saverWallet.save(Wallet.builder().user(owner).build()));
+                .orElseGet(() -> {
+                    saverWallet.createIfAbsent(owner.getId());
+                    return getterWallet.getByUserIdForUpdate(owner.getId()).orElseThrow(() -> missing(owner));
+                });
+    }
+
+    private static IllegalStateException missing(User owner) {
+        return new IllegalStateException("Кошелёк пользователя " + owner.getId() + " не создался");
     }
 
     @Override

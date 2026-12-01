@@ -13,6 +13,11 @@ public record CampaignMaterialDTO(
         @Schema(description = "Размер файла в байтах; null у ссылки") Long sizeBytes,
         @Schema(description = "Файл откроется во вкладке браузера (картинка, PDF, видео), а не скачается") boolean opensInBrowser
 ) {
+    /** Гостю — только что приложено (название, тип, размер), без ссылки и ключа: открыть можно после входа. */
+    public CampaignMaterialDTO withoutAccess() {
+        return new CampaignMaterialDTO(kind, title, null, null, contentType, sizeBytes, false);
+    }
+
     public static CampaignMaterialDTO from(CampaignMaterial material, String fileUrl) {
         boolean file = material.isFile();
         return new CampaignMaterialDTO(

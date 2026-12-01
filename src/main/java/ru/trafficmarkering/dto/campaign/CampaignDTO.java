@@ -135,6 +135,24 @@ public record CampaignDTO(
                 applicationsCount, totalViews, createdAt, updatedAt);
     }
 
+    /**
+     * Карточка для гостя без входа: что за оффер, сколько платят, условия, обложка и остаток бюджета.
+     * Не уходят: ФИО и id заказчика, общий бюджет и потраченное, отклики и просмотры, ключи хранилища,
+     * ссылки на файлы материалов (только их названия) и рекламные ссылка с промокодом.
+     */
+    public CampaignDTO forGuest() {
+        List<CampaignMaterialDTO> guestMaterials = materials == null ? List.of()
+                : materials.stream().map(CampaignMaterialDTO::withoutAccess).toList();
+        return new CampaignDTO(id, publicId, title, description, photoUrl, null, topic, topicDescription,
+                topicAverageRatePerThousandKopecks, ratePerThousandKopecks, contentRates, null, null,
+                remainingKopecks, minPayoutKopecks, status, statusDescription, platforms, viewRegion,
+                viewRegionDescription, minVideoSeconds, minPaidViews, maxVideosPerCreator, startsAt, endsAt,
+                acceptingApplications, guestMaterials, paymentModel, paymentModelDescription, null, null, promoBenefit,
+                linkBonusPerThousandKopecks, promoBonusPerThousandKopecks, offersLink, offersPromo,
+                placementRetentionDays, maxRewardPerVideoKopecks, null, null, customerCompany,
+                null, null, createdAt, updatedAt);
+    }
+
     /** Короткая форма: заказчик берётся из самого объявления (нужна открытая транзакция). */
     public static CampaignDTO from(Campaign campaign,
                                    CustomerProfile customerProfile,

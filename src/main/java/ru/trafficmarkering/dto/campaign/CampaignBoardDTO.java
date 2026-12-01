@@ -38,6 +38,14 @@ public record CampaignBoardDTO(
         @Schema(description = "Всего откликов по объявлению") Integer applicationsCount,
         String createdAt
 ) {
+    /** Карточка доски для гостя: без ФИО заказчика, общего бюджета с потраченным и числа откликов. */
+    public CampaignBoardDTO forGuest() {
+        return new CampaignBoardDTO(id, publicId, title, photoUrl, ratePerThousandKopecks, contentRates,
+                null, null, remainingKopecks, minPayoutKopecks, platforms, viewRegion, viewRegionDescription,
+                minVideoSeconds, minPaidViews, maxVideosPerCreator, startsAt, endsAt, materialsCount, paymentModel,
+                linkBonusPerThousandKopecks, promoBonusPerThousandKopecks, null, customerCompany, null, createdAt);
+    }
+
     /**
      * Счётчик откликов сервис считает запросом к БД, заказчик и его профиль передаются
      * готовыми: связь объявления с пользователем ленивая, профиль лежит в другой таблице.
