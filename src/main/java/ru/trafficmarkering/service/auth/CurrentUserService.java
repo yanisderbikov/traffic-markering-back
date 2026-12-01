@@ -26,4 +26,10 @@ public interface CurrentUserService {
      * @throws org.springframework.web.server.ResponseStatusException 401 — не авторизован, 403 — не та роль
      */
     User require(Role role);
+
+    /**
+     * Есть ли у запроса действующий вход. На публичных ручках так отличают гостя:
+     * ему отдаётся урезанная карточка объявления.
+     */
+    boolean isAuthenticated();
 }

@@ -20,14 +20,12 @@ class CurrentUserServiceImpl implements CurrentUserService {
 
     @Override
     public User require() {
-        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
-        if (authentication == null
-                || !authentication.isAuthenticated()
-                || authentication instanceof AnonymousAuthenticationToken) {
+        if (!isAuthenticated()) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Требуется вход");
         }
         // В принципале лежит логин из токена; у сервисного токена это «service» —
         // такой учётки в базе нет, и запрос честно упирается в 401
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
         String username = String.valueOf(authentication.getPrincipal());
         return userRepository.findByUsername(username)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED,
@@ -42,5 +40,13 @@ class CurrentUserServiceImpl implements CurrentUserService {
                     "Раздел доступен только для роли " + role.name());
         }
         return user;
+    }
+
+    @Override
+    public boolean isAuthenticated() {
+        Authentication authentication = SecurityContextHolder.getContext().getAuthentication();
+        return authentication != null
+                && authentication.isAuthenticated()
+                && !(authentication instanceof AnonymousAuthenticationToken);
     }
 }

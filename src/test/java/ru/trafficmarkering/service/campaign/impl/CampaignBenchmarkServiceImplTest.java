@@ -11,6 +11,10 @@ import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.campaign.CampaignTopic;
 import ru.trafficmarkering.repository.CampaignSegmentStats;
 import ru.trafficmarkering.repository.GetterCampaign;
+import ru.trafficmarkering.model.Role;
+import ru.trafficmarkering.model.User;
+import ru.trafficmarkering.model.campaign.CampaignStatus;
+import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.campaign.CampaignTopicService;
 
 import java.util.Collection;
@@ -31,12 +35,17 @@ class CampaignBenchmarkServiceImplTest {
     private final GetterCampaign getterCampaign = mock(GetterCampaign.class);
     private final CampaignTopicService campaignTopicService = mock(CampaignTopicService.class);
     private final CampaignProperties campaignProperties = new CampaignProperties();
+    private final CurrentUserService currentUserService = mock(CurrentUserService.class);
     private final CampaignBenchmarkServiceImpl service =
-            new CampaignBenchmarkServiceImpl(getterCampaign, campaignTopicService, campaignProperties);
+            new CampaignBenchmarkServiceImpl(getterCampaign, campaignTopicService, campaignProperties, currentUserService);
+
+    private final User owner = User.builder().id(1L).role(Role.CUSTOMER).build();
+    private final User otherCustomer = User.builder().id(2L).role(Role.CUSTOMER).build();
 
     /** Средняя по другим заказчикам здесь не важна — отдаём оценку из справочника как есть. */
     @BeforeEach
     void averagesFromDictionary() {
+        when(currentUserService.isAuthenticated()).thenReturn(true);
         when(campaignTopicService.withAverages(any(), any())).thenAnswer(inv -> {
             Collection<CampaignTopic> topics = inv.getArgument(0);
             return topics.stream()
@@ -166,9 +175,43 @@ class CampaignBenchmarkServiceImplTest {
         assertThatThrownBy(() -> service.getSegment("NOPE")).isInstanceOf(ResponseStatusException.class);
     }
 
+    @Test
+    void guestSeesRateComparisonButNotBudget() {
+        when(currentUserService.isAuthenticated()).thenReturn(false);
+        givenCampaign(topic(200_00L), 240_00L, 50_000_00L);
+        when(getterCampaign.getSegmentStats(anyString(), anyString(), anyLong(), anyLong()))
+                .thenReturn(new CampaignSegmentStats(8, 200_00L, 100_000_00L, 6, 1));
+
+        CampaignSegmentDTO segment = service.getSegment("PUB1");
+
+        assertThat(segment.rate().kopecks()).isEqualTo(240_00L);
+        assertThat(segment.rate().diffPercent()).isEqualTo(20);
+        assertThat(segment.budget().kopecks()).isNull();
+        assertThat(segment.budget().medianKopecks()).isNull();
+        assertThat(segment.budget().diffPercent()).isNull();
+        assertThat(segment.budget().higherThanPercent()).isNull();
+    }
+
+    @Test
+    void draftSegmentOnlyForItsOwner() {
+        Campaign draft = Campaign.builder().publicId("DRAFT1").status(CampaignStatus.DRAFT).customer(owner).build();
+        when(getterCampaign.getByPublicId("DRAFT1")).thenReturn(Optional.of(draft));
+
+        when(currentUserService.isAuthenticated()).thenReturn(false);
+        assertThatThrownBy(() -> service.getSegment("DRAFT1")).isInstanceOf(ResponseStatusException.class);
+
+        when(currentUserService.isAuthenticated()).thenReturn(true);
+        when(currentUserService.require()).thenReturn(otherCustomer);
+        assertThatThrownBy(() -> service.getSegment("DRAFT1")).isInstanceOf(ResponseStatusException.class);
+
+        when(currentUserService.require()).thenReturn(owner);
+        assertThat(service.getSegment("DRAFT1").topic()).isNull();
+    }
+
     private void givenCampaign(CampaignTopic topic, Long rate, Long budget) {
         Campaign campaign = Campaign.builder()
                 .publicId("PUB1")
+                .status(CampaignStatus.ACTIVE)
                 .topic(topic)
                 .ratePerThousandKopecks(rate)
                 .budgetKopecks(budget)
