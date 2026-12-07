@@ -13,6 +13,7 @@ import org.hibernate.annotations.FetchMode;
 import org.hibernate.annotations.GenericGenerator;
 import org.hibernate.annotations.UpdateTimestamp;
 import ru.trafficmarkering.model.User;
+import ru.trafficmarkering.model.application.PlacementKind;
 import ru.trafficmarkering.model.application.Platform;
 
 import java.time.Instant;
@@ -122,7 +123,10 @@ public class Campaign {
     @Column(name = "payment_model", nullable = false, length = 32)
     private PaymentModel paymentModel = PaymentModel.CONTINUOUS;
 
-    /** Общая рекламная ссылка кампании: одна на всех креаторов, ставится в ссылки профиля */
+    /**
+     * Общая рекламная ссылка кампании: одна на всех креаторов. Ставится в ссылки профиля («ссылка и промокод»),
+     * в описание ролика и в комментарий под ним (объявления обоих способов оплаты)
+     */
     @Column(name = "promo_url", length = 1024)
     private String promoUrl;
 
@@ -141,6 +145,14 @@ public class Campaign {
     /** Надбавка к базовой ставке за промокод в закреплённом комментарии, в копейках за 1000 просмотров */
     @Column(name = "promo_bonus_per_thousand_kopecks")
     private Long promoBonusPerThousandKopecks;
+
+    /** Надбавка за рекламную ссылку в описании ролика, в копейках за 1000 просмотров; оба способа оплаты */
+    @Column(name = "description_bonus_per_thousand_kopecks")
+    private Long descriptionBonusPerThousandKopecks;
+
+    /** Надбавка за рекламную ссылку в комментарии к ролику, в копейках за 1000 просмотров; оба способа оплаты */
+    @Column(name = "comment_bonus_per_thousand_kopecks")
+    private Long commentBonusPerThousandKopecks;
 
     /** Сколько дней после подачи держать ссылку и закреп; null — по умолчанию */
     @Column(name = "placement_retention_days")
@@ -197,8 +209,9 @@ public class Campaign {
         filled.put("ставка", ratePerThousandKopecks != null && ratePerThousandKopecks > 0);
         filled.put("бюджет", budgetKopecks != null && budgetKopecks >= 0);
         filled.put("порог вывода", minPayoutKopecks != null && minPayoutKopecks > 0);
+        boolean paysForLink = (paysBySnapshot() && linkBonus() > 0) || descriptionBonus() > 0 || commentBonus() > 0;
+        filled.put("рекламная ссылка", !paysForLink || hasText(promoUrl));
         if (paysBySnapshot()) {
-            filled.put("рекламная ссылка", linkBonus() == 0 || hasText(promoUrl));
             filled.put("промокод", promoBonus() == 0 || hasText(promoCode));
         }
         return filled.entrySet().stream()
@@ -281,6 +294,43 @@ public class Campaign {
 
     public boolean offersPromo() {
         return paysBySnapshot() && promoBonus() > 0 && hasText(promoCode);
+    }
+
+    public long descriptionBonus() {
+        return descriptionBonusPerThousandKopecks != null ? descriptionBonusPerThousandKopecks : 0L;
+    }
+
+    public long commentBonus() {
+        return commentBonusPerThousandKopecks != null ? commentBonusPerThousandKopecks : 0L;
+    }
+
+    /** Надбавка за ссылку в описании ролика: есть ссылка и прибавка к ставке; у обоих способов оплаты. */
+    public boolean offersDescription() {
+        return descriptionBonus() > 0 && hasText(promoUrl);
+    }
+
+    public boolean offersComment() {
+        return commentBonus() > 0 && hasText(promoUrl);
+    }
+
+    /** Предлагает ли объявление эту надбавку прямо сейчас. */
+    public boolean offers(PlacementKind kind) {
+        return switch (kind) {
+            case LINK -> offersLink();
+            case PROMO -> offersPromo();
+            case DESCRIPTION -> offersDescription();
+            case COMMENT -> offersComment();
+        };
+    }
+
+    /** Есть хоть одна надбавка: у работ появляются срок размещения и проверка надбавок. */
+    public boolean offersAnyPlacement() {
+        for (PlacementKind kind : PlacementKind.values()) {
+            if (offers(kind)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     public int retentionDays() {

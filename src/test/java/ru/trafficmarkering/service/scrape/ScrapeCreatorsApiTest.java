@@ -79,6 +79,37 @@ class ScrapeCreatorsApiTest {
     }
 
     @Test
+    void videoDescription_knownOnlyWhenSourceReturnsIt() {
+        String tiktok = "https://www.tiktok.com/@me/video/1";
+        when(client.get("/v2/tiktok/video", Map.of("url", tiktok))).thenReturn(Map.of(
+                "aweme_detail", Map.of("desc", " Скачай приложение example.com/app ",
+                        "author", Map.of("uid", "1", "unique_id", "me"))));
+        String reel = "https://www.instagram.com/reel/A/";
+        when(client.get("/v1/instagram/post", Map.of("url", reel))).thenReturn(Map.of(
+                "data", Map.of("xdt_shortcode_media", Map.of("owner", Map.of("id", "2"),
+                        "edge_media_to_caption", Map.of("edges", List.of(Map.of("node", Map.of("text", "Ссылка в профиле"))))))));
+        String bare = "https://www.instagram.com/reel/B/";
+        when(client.get("/v1/instagram/post", Map.of("url", bare))).thenReturn(Map.of(
+                "data", Map.of("xdt_shortcode_media", Map.of("owner", Map.of("id", "2"),
+                        "edge_media_to_caption", Map.of("edges", List.of())))));
+        String shorts = "https://www.youtube.com/shorts/X";
+        when(client.get("/v1/youtube/video", Map.of("url", shorts))).thenReturn(Map.of(
+                "id", "X", "description", "https://example.com/app?utm_source=offer", "channel", Map.of("id", "UC1")));
+        String silent = "https://www.youtube.com/shorts/Y";
+        when(client.get("/v1/youtube/video", Map.of("url", silent))).thenReturn(Map.of(
+                "id", "Y", "channel", Map.of("id", "UC1")));
+
+        assertThat(api.video(Platform.TIKTOK, tiktok).description()).isEqualTo("Скачай приложение example.com/app");
+        assertThat(api.video(Platform.INSTAGRAM, reel).description()).isEqualTo("Ссылка в профиле");
+        // Подписи нет — пустая строка: источник поле отдал, ссылки там точно нет
+        assertThat(api.video(Platform.INSTAGRAM, bare).description()).isEmpty();
+        assertThat(api.video(Platform.YOUTUBE_SHORTS, shorts).description())
+                .isEqualTo("https://example.com/app?utm_source=offer");
+        // Поля нет — неизвестно, а не «описания нет»
+        assertThat(api.video(Platform.YOUTUBE_SHORTS, silent).description()).isNull();
+    }
+
+    @Test
     void instagramProfileAndPost() {
         when(client.get("/v1/instagram/profile", Map.of("handle", "adrianhorning"))).thenReturn(Map.of(
                 "success", true,

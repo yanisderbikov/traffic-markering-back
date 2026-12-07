@@ -18,7 +18,8 @@ import java.util.UUID;
  * Конец срока размещения одной работы — в своей транзакции, чтобы сбой проверки одной работы
  * не откатывал остальные. Ссылку перед зачётом проверяем ещё раз: подтверждённое «нет ссылки»
  * возвращает надбавку на проверку и зовёт креатора её вернуть; «не удалось проверить» — не штраф.
- * Промокод автоматически не проверить, поэтому он засчитывается по подтверждению модератора.
+ * Так же перепроверяем ссылку в описании ролика. Промокод в закрепе и ссылку в комментарии автоматически
+ * не проверить, поэтому они засчитываются по подтверждению модератора или менеджера.
  */
 @Component
 @RequiredArgsConstructor
@@ -27,6 +28,7 @@ class PlacementFinalizer {
     private final GetterApplication getterApplication;
     private final SaverApplication saverApplication;
     private final ProfileLinkChecker profileLinkChecker;
+    private final DescriptionLinkChecker descriptionLinkChecker;
     private final ApplicationNotifications notifications;
 
     @Transactional
@@ -53,6 +55,23 @@ class PlacementFinalizer {
         Placement promo = application.promo();
         if (promo.state() == PlacementState.VERIFIED) {
             promo.setState(PlacementState.EARNED);
+            changed = true;
+        }
+        Placement description = application.description();
+        if (description.state() == PlacementState.VERIFIED) {
+            if (descriptionLinkChecker.check(application) == PlacementCheck.MISSING) {
+                description.decide(PlacementState.PENDING,
+                        "В конце срока размещения ссылки в описании ролика не нашли: " + description.getCheckDetail(),
+                        null, Instant.now());
+                notifications.videoLinkMissingAtRetentionEnd(application);
+            } else {
+                description.setState(PlacementState.EARNED);
+            }
+            changed = true;
+        }
+        Placement comment = application.comment();
+        if (comment.state() == PlacementState.VERIFIED) {
+            comment.setState(PlacementState.EARNED);
             changed = true;
         }
         if (changed) {

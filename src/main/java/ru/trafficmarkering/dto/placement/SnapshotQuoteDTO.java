@@ -47,6 +47,19 @@ public record SnapshotQuoteDTO(
         @Schema(description = "Человекочитаемый итог автопроверки") String linkCheckStateDescription,
         @Schema(description = "Что увидела автопроверка") String linkCheckDetail,
         @Schema(description = "Сколько дней держать ссылку и закреп после подачи") Integer retentionDays,
-        @Schema(description = "До какого момента держать ссылку и закреп, если подать сейчас, ISO-8601") String retainUntil
+        @Schema(description = "До какого момента держать ссылку и закреп, если подать сейчас, ISO-8601") String retainUntil,
+
+        @Schema(description = "Надбавка за ссылку в описании ролика, в копейках за 1000 просмотров; 0 — не предлагается")
+        Long descriptionBonusPerThousandKopecks,
+        @Schema(description = "Надбавка за ссылку в комментарии, в копейках за 1000 просмотров; 0 — не предлагается")
+        Long commentBonusPerThousandKopecks,
+        @Schema(description = "Выбрана надбавка за ссылку в описании ролика") boolean withDescriptionLink,
+        @Schema(description = "Выбрана надбавка за ссылку в комментарии") boolean withCommentLink,
+        @Schema(description = "Надбавка за ссылку в описании, в копейках; 0 — не выбрана") Long descriptionKopecks,
+        @Schema(description = "Надбавка за ссылку в комментарии, в копейках; 0 — не выбрана") Long commentKopecks,
+        @Schema(description = "Автопроверка ссылки в описании ролика: FOUND, MISSING, UNKNOWN; null — не выбрана")
+        String descriptionCheckState,
+        @Schema(description = "Человекочитаемый итог автопроверки описания") String descriptionCheckStateDescription,
+        @Schema(description = "Что увидела автопроверка описания") String descriptionCheckDetail
 ) {
 }

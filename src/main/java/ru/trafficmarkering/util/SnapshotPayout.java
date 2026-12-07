@@ -1,6 +1,11 @@
 package ru.trafficmarkering.util;
 
+import ru.trafficmarkering.model.application.PlacementKind;
 import ru.trafficmarkering.model.application.RateParts;
+
+import java.util.EnumMap;
+import java.util.Map;
+import java.util.function.Predicate;
 
 /**
  * Расчёт работы «ссылка и промокод» по снимку просмотров при подаче.
@@ -42,13 +47,38 @@ public final class SnapshotPayout {
 
     /** База и выбранные надбавки по отдельности; невыбранная надбавка — 0. */
     public static Breakdown breakdown(long billableViews, RateParts rates, boolean withLink, boolean withPromo) {
-        long base = PayoutCalculator.accrual(billableViews, rates.base(), Long.MAX_VALUE);
-        long withLinkTotal = PayoutCalculator.accrual(billableViews, rates.rate(withLink, false), Long.MAX_VALUE);
-        long total = PayoutCalculator.accrual(billableViews, rates.rate(withLink, withPromo), Long.MAX_VALUE);
-        return new Breakdown(base, withLinkTotal - base, total - withLinkTotal, total);
+        return breakdown(billableViews, rates, kind -> kind == PlacementKind.LINK ? withLink
+                : kind == PlacementKind.PROMO && withPromo);
     }
 
-    /** Суммы в копейках; gross = base + link + promo, до потолка на ролик и остатка бюджета. */
-    public record Breakdown(long base, long link, long promo, long gross) {
+    /**
+     * База и выбранные надбавки по отдельности, нарастающим итогом в порядке {@link PlacementKind}:
+     * каждая надбавка — прирост суммы, поэтому всё вместе равно сумме по полной ставке до копейки.
+     */
+    public static Breakdown breakdown(long billableViews, RateParts rates, Predicate<PlacementKind> selected) {
+        long base = PayoutCalculator.accrual(billableViews, rates.base(), Long.MAX_VALUE);
+        Map<PlacementKind, Long> bonuses = new EnumMap<>(PlacementKind.class);
+        long rate = rates.base();
+        long total = base;
+        for (PlacementKind kind : PlacementKind.values()) {
+            if (!selected.test(kind)) {
+                bonuses.put(kind, 0L);
+                continue;
+            }
+            rate += rates.bonus(kind);
+            long next = PayoutCalculator.accrual(billableViews, rate, Long.MAX_VALUE);
+            bonuses.put(kind, next - total);
+            total = next;
+        }
+        return new Breakdown(base, bonuses.get(PlacementKind.LINK), bonuses.get(PlacementKind.PROMO),
+                bonuses.get(PlacementKind.DESCRIPTION), bonuses.get(PlacementKind.COMMENT), total);
+    }
+
+    /** Суммы в копейках; gross = base + все надбавки, до потолка на ролик и остатка бюджета. */
+    public record Breakdown(long base, long link, long promo, long description, long comment, long gross) {
+
+        public Breakdown(long base, long link, long promo, long gross) {
+            this(base, link, promo, 0L, 0L, gross);
+        }
     }
 }

@@ -20,7 +20,9 @@ public class ApplicationNotifications {
                 ? application.getCreator().getName() + " подал работу. Просмотры уже зафиксированы на момент подачи — "
                         + "проверьте ролик и выбранные надбавки за ссылку и промокод."
                 : application.getCreator().getName() + " прислал ролик. Посмотрите и одобрите — "
-                        + "после одобрения начнут учитываться просмотры.";
+                        + "после одобрения начнут учитываться просмотры."
+                        + (application.hasSelectedPlacements()
+                        ? " Креатор отметил рекламную ссылку под роликом — проверьте её." : "");
         notifier.notify(campaign.getCustomer(), "Новый ролик по кампании «" + campaign.getTitle() + "»",
                 body, "Посмотреть отклик", "/app/campaigns/" + campaign.getId());
     }
@@ -31,7 +33,7 @@ public class ApplicationNotifications {
         notifier.notify(application.getCreator(), "Надбавка не подтверждена",
                 kind.getDescription() + " по кампании «" + application.getCampaign().getTitle() + "» не подтверждена."
                         + (reason != null ? "\nПричина: " + reason : "")
-                        + "\nИсправьте размещение и приложите новое доказательство или продолжите без этой надбавки — "
+                        + "\nИсправьте размещение и отправьте на проверку снова или продолжите без этой надбавки — "
                         + "базовая часть за ролик от этого не зависит.",
                 "Мои работы", "/app/applications");
     }
@@ -42,6 +44,15 @@ public class ApplicationNotifications {
                 "Срок размещения по кампании «" + application.getCampaign().getTitle() + "» закончился, но рекламной "
                         + "ссылки в профиле мы не нашли. Верните её и нажмите «Проверить снова» или приложите скриншот — "
                         + "иначе надбавку за ссылку не засчитают. Базовая часть за ролик сохраняется.",
+                "Мои работы", "/app/applications");
+    }
+
+    /** В конце срока размещения ссылки в описании ролика нет — надбавка снова ждёт проверки */
+    public void videoLinkMissingAtRetentionEnd(Application application) {
+        notifier.notify(application.getCreator(), "Ссылки нет в описании ролика",
+                "Срок размещения по кампании «" + application.getCampaign().getTitle() + "» закончился, но рекламной "
+                        + "ссылки в описании ролика мы не нашли. Верните её и нажмите «Исправил» — "
+                        + "иначе надбавку за ссылку в описании не засчитают. Базовая часть за ролик сохраняется.",
                 "Мои работы", "/app/applications");
     }
 
