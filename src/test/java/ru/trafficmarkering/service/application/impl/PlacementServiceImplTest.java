@@ -44,6 +44,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
@@ -155,6 +156,69 @@ class PlacementServiceImplTest {
 
         assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
         assertThat(error.getReason()).contains("только новые");
+    }
+
+    @Test
+    void quote_rejectsVideoOlderThanSevenDays() {
+        work.setCreatedAt(Instant.now().minus(Duration.ofDays(30)));
+        when(viewsSyncService.captureNow(work.getId())).thenAnswer(invocation -> {
+            work.setVideoPublishedAt(Instant.now().minus(Duration.ofDays(7)).minus(Duration.ofMinutes(1)));
+            return new CapturedViews(snapshot(5_000L, Instant.now()));
+        });
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null)));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+        assertThat(error.getReason()).contains("больше 7 дней");
+    }
+
+    @Test
+    void quote_acceptsVideoPublishedSixDaysAgo() {
+        work.setCreatedAt(Instant.now().minus(Duration.ofDays(30)));
+        linkCheckReturns(PlacementCheck.FOUND);
+        when(viewsSyncService.captureNow(work.getId())).thenAnswer(invocation -> {
+            work.setVideoPublishedAt(Instant.now().minus(Duration.ofDays(6)));
+            return new CapturedViews(snapshot(5_000L, Instant.now()));
+        });
+
+        assertDoesNotThrow(() -> service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null)));
+    }
+
+    @Test
+    void maxVideoAge_boundaries() {
+        Instant now = Instant.parse("2026-11-30T12:00:00Z");
+
+        work.setVideoPublishedAt(now.minus(Duration.ofDays(7)));
+        assertDoesNotThrow(() -> PlacementServiceImpl.requireNotOlderThanMaxAge(work, now), "ровно 7 дней — ещё можно");
+
+        work.setVideoPublishedAt(now.minus(Duration.ofDays(7)).minusSeconds(1));
+        assertThrows(ResponseStatusException.class,
+                () -> PlacementServiceImpl.requireNotOlderThanMaxAge(work, now), "7 дней и секунда — уже нельзя");
+
+        work.setVideoPublishedAt(now.plus(Duration.ofMinutes(5)));
+        assertDoesNotThrow(() -> PlacementServiceImpl.requireNotOlderThanMaxAge(work, now),
+                "часы площадки спешат — дата «из будущего» не повод отказать");
+
+        work.setVideoPublishedAt(null);
+        assertDoesNotThrow(() -> PlacementServiceImpl.requireNotOlderThanMaxAge(work, now),
+                "площадка не отдала дату — проверить нечем");
+    }
+
+    @Test
+    void submit_rejectsVideoThatAgedPastSevenDaysAfterQuote() {
+        work.setCreatedAt(Instant.now().minus(Duration.ofDays(30)));
+        ApplicationViewSnapshot snapshot = quoted(10_000L, PlacementCheck.FOUND);
+        // Расчёт сделан за минуты до границы, подают — уже после неё
+        work.setVideoPublishedAt(Instant.now().minus(Duration.ofDays(7)).minus(Duration.ofMinutes(1)));
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.submit(work.getId(), submit(snapshot, true, true, null, "placement-proofs/pin.mp4")));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+        assertThat(error.getReason()).contains("Выложите новый ролик");
+        assertEquals(ApplicationStatus.IN_PROGRESS, work.getStatus());
+        verify(notifications, never()).submitted(any());
     }
 
     @Test

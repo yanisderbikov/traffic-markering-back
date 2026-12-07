@@ -6,7 +6,6 @@ import org.springframework.transaction.annotation.Transactional;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.profile.CreatorProfile;
 import ru.trafficmarkering.model.profile.CustomerProfile;
-import ru.trafficmarkering.model.wallet.Wallet;
 import ru.trafficmarkering.repository.GetterCreatorProfile;
 import ru.trafficmarkering.repository.GetterCustomerProfile;
 import ru.trafficmarkering.repository.GetterWallet;
@@ -33,7 +32,11 @@ class AccountProvisioningServiceImpl implements AccountProvisioningService {
             return;
         }
         switch (user.getRole()) {
-            case CREATOR -> ensureCreatorProfile(user);
+            case CREATOR -> {
+                ensureCreatorProfile(user);
+                // Кошелёк креатора сразу: иначе первый экран заводил его ленивой гонкой и ловил 500
+                ensureWallet(user);
+            }
             case CUSTOMER -> {
                 ensureCustomerProfile(user);
                 ensureWallet(user);
@@ -57,7 +60,7 @@ class AccountProvisioningServiceImpl implements AccountProvisioningService {
 
     private void ensureWallet(User user) {
         if (getterWallet.getByUserId(user.getId()).isEmpty()) {
-            saverWallet.save(Wallet.builder().user(user).build());
+            saverWallet.createIfAbsent(user.getId());
         }
     }
 }

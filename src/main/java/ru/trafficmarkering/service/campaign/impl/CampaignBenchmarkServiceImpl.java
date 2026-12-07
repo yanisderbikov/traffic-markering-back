@@ -13,6 +13,9 @@ import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.campaign.CampaignTopic;
 import ru.trafficmarkering.repository.CampaignSegmentStats;
 import ru.trafficmarkering.repository.GetterCampaign;
+import ru.trafficmarkering.model.User;
+import ru.trafficmarkering.model.campaign.CampaignStatus;
+import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.campaign.CampaignBenchmarkService;
 import ru.trafficmarkering.service.campaign.CampaignTopicService;
 
@@ -34,6 +37,7 @@ class CampaignBenchmarkServiceImpl implements CampaignBenchmarkService {
     private final GetterCampaign getterCampaign;
     private final CampaignTopicService campaignTopicService;
     private final CampaignProperties campaignProperties;
+    private final CurrentUserService currentUserService;
 
     @Override
     @Transactional(readOnly = true)
@@ -49,11 +53,15 @@ class CampaignBenchmarkServiceImpl implements CampaignBenchmarkService {
     @Override
     @Transactional(readOnly = true)
     public CampaignSegmentDTO getSegment(String publicId) {
+        boolean guest = !currentUserService.isAuthenticated();
+        // Черновик сравнивает со своим сегментом только сам заказчик (или админ) — остальным его как бы нет
         Campaign campaign = getterCampaign.getByPublicId(publicId)
+                .filter(found -> found.getStatus() != CampaignStatus.DRAFT || (!guest && ownedByCurrentUser(found)))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "Объявление не найдено: " + publicId));
         Long rate = positiveOrNull(campaign.getRatePerThousandKopecks());
-        Long budget = positiveOrNull(campaign.getBudgetKopecks());
+        // Гостю общий бюджет объявления не показываем — и в сравнении с сегментом тоже
+        Long budget = guest ? null : positiveOrNull(campaign.getBudgetKopecks());
         CampaignTopic topic = campaign.getTopic();
         if (topic == null) {
             return new CampaignSegmentDTO(null, null, 0L, false, MIN_SEGMENT_CAMPAIGNS,
@@ -74,7 +82,8 @@ class CampaignBenchmarkServiceImpl implements CampaignBenchmarkService {
                 comparable,
                 MIN_SEGMENT_CAMPAIGNS,
                 metric(rate, stats.medianRatePerThousandKopecks(), stats.lowerRate(), stats.campaigns(), comparable),
-                metric(budget, stats.medianBudgetKopecks(), stats.lowerBudget(), stats.campaigns(), comparable),
+                budget == null ? new CampaignSegmentMetricDTO(null, null, null, null)
+                        : metric(budget, stats.medianBudgetKopecks(), stats.lowerBudget(), stats.campaigns(), comparable),
                 marketRate,
                 diffPercent(rate, marketRate));
     }
@@ -98,5 +107,11 @@ class CampaignBenchmarkServiceImpl implements CampaignBenchmarkService {
 
     private static Long positiveOrNull(Long value) {
         return value != null && value > 0 ? value : null;
+    }
+
+    private boolean ownedByCurrentUser(Campaign campaign) {
+        User user = currentUserService.require();
+        return user.getRole().isAdmin()
+                || (campaign.getCustomer() != null && user.getId().equals(campaign.getCustomer().getId()));
     }
 }
