@@ -10,6 +10,7 @@ import ru.trafficmarkering.dto.campaign.CampaignCreateUpdateRequestDTO;
 import ru.trafficmarkering.dto.campaign.CampaignContentRateDTO;
 import ru.trafficmarkering.dto.campaign.CampaignDTO;
 import ru.trafficmarkering.dto.campaign.CampaignStatusUpdateRequestDTO;
+import ru.trafficmarkering.dto.campaign.CampaignTransferRequestDTO;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.application.Platform;
@@ -22,9 +23,11 @@ import ru.trafficmarkering.repository.GetterCampaign;
 import ru.trafficmarkering.repository.GetterCampaignTopic;
 import ru.trafficmarkering.repository.GetterCustomerProfile;
 import ru.trafficmarkering.repository.SaverCampaign;
+import ru.trafficmarkering.repository.UserRepository;
 import ru.trafficmarkering.service.application.ApplicationService;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.campaign.CampaignAccrualService;
+import ru.trafficmarkering.service.notify.UserNotifier;
 import ru.trafficmarkering.service.storage.FileStorage;
 import ru.trafficmarkering.service.wallet.WalletService;
 
@@ -37,9 +40,13 @@ import java.util.UUID;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 class CampaignServiceImplTest {
@@ -56,11 +63,13 @@ class CampaignServiceImplTest {
     private final FileStorage fileStorage = mock(FileStorage.class);
     private final WalletService walletService = mock(WalletService.class);
     private final CampaignProperties campaignProperties = new CampaignProperties();
+    private final UserRepository userRepository = mock(UserRepository.class);
+    private final UserNotifier userNotifier = mock(UserNotifier.class);
 
     private final CampaignServiceImpl service = new CampaignServiceImpl(
             getterCampaign, getterCampaignTopic, saverCampaign, campaignDeleter, getterApplication,
             getterCustomerProfile, currentUserService, campaignAccrualService, applicationService, fileStorage, walletService,
-            campaignProperties);
+            campaignProperties, userRepository, userNotifier);
 
     private final User customer = User.builder().id(1L).username("brand@traffic.ru").name("Бренд").role(Role.CUSTOMER).build();
 
@@ -313,5 +322,90 @@ class CampaignServiceImplTest {
                 new CampaignContentRateDTO("Технологии и гаджеты", 250_00L, "TECH"));
         assertThat(updated.topic()).isEqualTo("GAMING");
         assertThat(updated.ratePerThousandKopecks()).isEqualTo(250_00L);
+    }
+
+    private final User superAdmin = User.builder().id(9L).username("boss@traffic.ru").name("Босс").role(Role.SUPER_ADMIN).build();
+    private final User creator = User.builder().id(6L).username("blogger@traffic.ru").name("Блогер").role(Role.CREATOR).build();
+
+    /** Черновик, который супер-админ собрал у себя и передаёт заказчику customer */
+    private Campaign superAdminDraft() {
+        Campaign draft = campaign(CampaignStatus.DRAFT, "Кофе", Instant.now());
+        draft.setCustomer(superAdmin);
+        when(currentUserService.require(Role.SUPER_ADMIN)).thenReturn(superAdmin);
+        when(userRepository.findById(1L)).thenReturn(Optional.of(customer));
+        when(userRepository.findById(6L)).thenReturn(Optional.of(creator));
+        return draft;
+    }
+
+    private static HttpStatus statusOf(ResponseStatusException e) {
+        return (HttpStatus) e.getStatusCode();
+    }
+
+    @Test
+    void transferMakesRecipientOwnerMovesReserveAndNotifies() {
+        Campaign draft = superAdminDraft();
+
+        CampaignDTO dto = service.transfer(draft.getId(), new CampaignTransferRequestDTO(1L));
+
+        assertThat(draft.getCustomer()).isSameAs(customer);
+        assertThat(dto.customerId()).isEqualTo(1L);
+        verify(walletService).moveReserve(draft, superAdmin, customer);
+        verify(userNotifier).notify(eq(customer), anyString(), contains("Кофе"), anyString(),
+                eq("/app/campaigns/" + draft.getId()));
+    }
+
+    @Test
+    void transferOnlyToCustomer() {
+        Campaign draft = superAdminDraft();
+
+        assertThatThrownBy(() -> service.transfer(draft.getId(), new CampaignTransferRequestDTO(6L)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(statusOf(e)).isEqualTo(HttpStatus.BAD_REQUEST));
+        assertThat(draft.getCustomer()).isSameAs(superAdmin);
+        verifyNoInteractions(walletService);
+    }
+
+    @Test
+    void transferRefusedOnceCreatorsResponded() {
+        Campaign draft = superAdminDraft();
+        when(getterApplication.countByCampaignId(draft.getId())).thenReturn(2L);
+
+        assertThatThrownBy(() -> service.transfer(draft.getId(), new CampaignTransferRequestDTO(1L)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(statusOf(e)).isEqualTo(HttpStatus.CONFLICT));
+        assertThat(draft.getCustomer()).isSameAs(superAdmin);
+        verifyNoInteractions(walletService);
+        verify(saverCampaign, never()).save(any());
+    }
+
+    @Test
+    void transferToCurrentOwnerRefused() {
+        Campaign draft = superAdminDraft();
+        draft.setCustomer(customer);
+
+        assertThatThrownBy(() -> service.transfer(draft.getId(), new CampaignTransferRequestDTO(1L)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(statusOf(e)).isEqualTo(HttpStatus.BAD_REQUEST));
+    }
+
+    @Test
+    void transferToUnknownUserIsNotFound() {
+        Campaign draft = superAdminDraft();
+
+        assertThatThrownBy(() -> service.transfer(draft.getId(), new CampaignTransferRequestDTO(99L)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(statusOf(e)).isEqualTo(HttpStatus.NOT_FOUND));
+    }
+
+    @Test
+    void transferForbiddenBelowSuperAdmin() {
+        Campaign draft = superAdminDraft();
+        when(currentUserService.require(Role.SUPER_ADMIN))
+                .thenThrow(new ResponseStatusException(HttpStatus.FORBIDDEN, "Нет доступа"));
+
+        assertThatThrownBy(() -> service.transfer(draft.getId(), new CampaignTransferRequestDTO(1L)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(statusOf(e)).isEqualTo(HttpStatus.FORBIDDEN));
+        verifyNoInteractions(walletService);
     }
 }

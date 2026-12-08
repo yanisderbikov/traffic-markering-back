@@ -12,6 +12,7 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -23,13 +24,17 @@ import ru.trafficmarkering.dto.admin.AdminUserDTO;
 import ru.trafficmarkering.dto.admin.AssignRoleRequestDTO;
 import ru.trafficmarkering.dto.admin.PlatformDashboardDTO;
 import ru.trafficmarkering.dto.admin.PlatformSeriesDTO;
+import ru.trafficmarkering.dto.campaign.CampaignDTO;
+import ru.trafficmarkering.dto.campaign.CampaignTransferRequestDTO;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.repository.SeriesStep;
 import ru.trafficmarkering.service.admin.PlatformDashboardService;
 import ru.trafficmarkering.service.admin.SuperAdminService;
+import ru.trafficmarkering.service.campaign.CampaignService;
 
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Collectors;
 
 @Hidden
@@ -41,6 +46,7 @@ public class SuperAdminController {
     private final SuperAdminService superAdminService;
     private final PlatformDashboardService platformDashboardService;
     private final BroadcastService broadcastService;
+    private final CampaignService campaignService;
 
     @GetMapping("/dashboard")
     public ResponseEntity<PlatformDashboardDTO> dashboard(@RequestParam(required = false) Integer days) {
@@ -62,6 +68,13 @@ public class SuperAdminController {
     @PostMapping("/users")
     public ResponseEntity<AdminUserDTO> assignRole(@Valid @RequestBody AssignRoleRequestDTO request) {
         return ResponseEntity.ok(superAdminService.assignRole(request));
+    }
+
+    /** Передать объявление другому заказчику вместе с зарезервированным бюджетом */
+    @PostMapping("/campaigns/{id}/transfer")
+    public ResponseEntity<CampaignDTO> transferCampaign(@PathVariable("id") UUID id,
+                                                        @Valid @RequestBody CampaignTransferRequestDTO request) {
+        return ResponseEntity.ok(campaignService.transfer(id, request));
     }
 
     @GetMapping("/notifications/reach")

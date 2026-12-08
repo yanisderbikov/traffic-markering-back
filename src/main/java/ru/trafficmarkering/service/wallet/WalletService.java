@@ -35,4 +35,7 @@ public interface WalletService {
     void reallocate(Campaign campaign, long previousBudgetKopecks, long nextBudgetKopecks);
 
     void releaseBeforeDelete(Campaign campaign);
+
+    /** Резерв под объявление уходит из кошелька from в кошелёк to; у to должно хватать свободных средств. */
+    void moveReserve(Campaign campaign, User from, User to);
 }

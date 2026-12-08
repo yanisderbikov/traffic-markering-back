@@ -31,6 +31,7 @@ import ru.trafficmarkering.service.partner.ReferralRewardService;
 import ru.trafficmarkering.service.wallet.OperationReader;
 import ru.trafficmarkering.service.wallet.WalletLedger;
 import ru.trafficmarkering.service.wallet.WalletService;
+import ru.trafficmarkering.util.MoneyUtil;
 
 import java.time.Instant;
 import java.util.EnumSet;
@@ -224,6 +225,38 @@ class WalletServiceImpl implements WalletService {
         Wallet wallet = ledger.lockWallet(campaign.getCustomer());
         ledger.post(wallet, WalletTransactionType.RELEASE, budget, WalletTransactionStatus.DONE, null, actor,
                 "Удалено объявление «" + campaign.displayTitle() + "»");
+    }
+
+    @Override
+    @Transactional
+    public void moveReserve(Campaign campaign, User from, User to) {
+        long budget = campaign.getBudgetKopecks() != null ? campaign.getBudgetKopecks() : 0L;
+        if (budget <= 0) {
+            return;
+        }
+        User actor = currentUserService.require();
+        // Оба кошелька блокируем в одном порядке — по id владельца, чтобы встречные передачи не ждали друг друга
+        Wallet fromWallet;
+        Wallet toWallet;
+        if (from.getId() < to.getId()) {
+            fromWallet = ledger.lockWallet(from);
+            toWallet = ledger.lockWallet(to);
+        } else {
+            toWallet = ledger.lockWallet(to);
+            fromWallet = ledger.lockWallet(from);
+        }
+        if (toWallet.balance() < budget) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "В объявлении зарезервировано " + MoneyUtil.formatRubles(budget) + ", а у получателя свободно "
+                            + MoneyUtil.formatRubles(toWallet.balance())
+                            + ". Пусть он пополнит кошелёк, или уменьшите бюджет объявления перед передачей");
+        }
+        String title = "«" + campaign.displayTitle() + "»";
+        // У прежнего владельца объявление больше не открывается — строку его истории к нему не привязываем
+        ledger.post(fromWallet, WalletTransactionType.RELEASE, budget, WalletTransactionStatus.DONE, null, actor,
+                "Объявление " + title + " передано другому заказчику");
+        ledger.post(toWallet, WalletTransactionType.ALLOCATION, -budget, WalletTransactionStatus.DONE, campaign, actor,
+                "Вам передано объявление " + title);
     }
 
     private WalletTransaction requireTransaction(String publicId) {
