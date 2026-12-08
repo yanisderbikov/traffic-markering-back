@@ -166,6 +166,61 @@ class WalletServiceImplTest {
         assertThat(saved.getValue().getComment()).contains("Ролик про кофе");
     }
 
+    private final User recipient = User.builder().id(3L).username("brand@traffic.ru").name("Бренд").role(Role.CUSTOMER).build();
+
+    private Wallet recipientWallet(long balanceKopecks) {
+        Wallet recipientWallet = Wallet.builder().id(30L).user(recipient).balanceKopecks(balanceKopecks).build();
+        when(getterWallet.getByUserIdForUpdate(3L)).thenReturn(Optional.of(recipientWallet));
+        return recipientWallet;
+    }
+
+    @Test
+    void moveReserveReleasesFromOwnerAndReservesAtRecipient() {
+        when(currentUserService.require()).thenReturn(finance);
+        Wallet recipientWallet = recipientWallet(500_00L);
+        Campaign campaign = campaign(400_00L);
+
+        service.moveReserve(campaign, customer, recipient);
+
+        assertThat(wallet.balance()).isEqualTo(1_400_00L);
+        assertThat(recipientWallet.balance()).isEqualTo(100_00L);
+        ArgumentCaptor<WalletTransaction> saved = ArgumentCaptor.forClass(WalletTransaction.class);
+        verify(saverWalletTransaction, org.mockito.Mockito.times(2)).save(saved.capture());
+        WalletTransaction release = saved.getAllValues().get(0);
+        WalletTransaction allocation = saved.getAllValues().get(1);
+        assertThat(release.getWallet()).isSameAs(wallet);
+        assertThat(release.getType()).isEqualTo(WalletTransactionType.RELEASE);
+        assertThat(release.getAmountKopecks()).isEqualTo(400_00L);
+        assertThat(release.getCampaign()).isNull();
+        assertThat(allocation.getWallet()).isSameAs(recipientWallet);
+        assertThat(allocation.getType()).isEqualTo(WalletTransactionType.ALLOCATION);
+        assertThat(allocation.getAmountKopecks()).isEqualTo(-400_00L);
+        assertThat(allocation.getCampaign()).isSameAs(campaign);
+    }
+
+    @Test
+    void moveReserveRefusesWhenRecipientCannotCoverBudget() {
+        when(currentUserService.require()).thenReturn(finance);
+        Wallet recipientWallet = recipientWallet(100_00L);
+
+        assertThatThrownBy(() -> service.moveReserve(campaign(400_00L), customer, recipient))
+                .isInstanceOf(ResponseStatusException.class)
+                .hasMessageContaining("у получателя свободно")
+                .extracting(e -> ((ResponseStatusException) e).getStatusCode())
+                .isEqualTo(HttpStatus.CONFLICT);
+        assertThat(wallet.balance()).isEqualTo(1_000_00L);
+        assertThat(recipientWallet.balance()).isEqualTo(100_00L);
+        verify(saverWalletTransaction, never()).save(any());
+    }
+
+    @Test
+    void moveReserveWithoutBudgetTouchesNoWallet() {
+        service.moveReserve(campaign(0L), customer, recipient);
+
+        verify(getterWallet, never()).getByUserIdForUpdate(any());
+        verify(saverWalletTransaction, never()).save(any());
+    }
+
     private WalletTransaction sentWithdrawal() {
         return WalletTransaction.builder().id(7L).publicId("WD000007").wallet(wallet).type(WalletTransactionType.WITHDRAWAL)
                 .amountKopecks(-500_00L).balanceAfterKopecks(1_000_00L).status(WalletTransactionStatus.SENT).build();

@@ -32,10 +32,11 @@ class RoleTest {
     }
 
     @Test
-    void superAdminTabsAreOnlyPlatformManagement() {
+    void superAdminTabsArePlatformManagementAndCampaignsToHandOver() {
         assertThat(Role.SUPER_ADMIN.tabs()).containsExactly(
                 CabinetTab.OVERVIEW,
                 CabinetTab.DASHBOARD,
+                CabinetTab.CAMPAIGNS,
                 CabinetTab.CUSTOMER_WALLETS,
                 CabinetTab.TOP_UPS,
                 CabinetTab.PAYOUTS,

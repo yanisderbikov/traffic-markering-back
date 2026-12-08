@@ -4,6 +4,7 @@ import ru.trafficmarkering.dto.application.ApplicationDTO;
 import ru.trafficmarkering.dto.campaign.CampaignCreateUpdateRequestDTO;
 import ru.trafficmarkering.dto.campaign.CampaignDTO;
 import ru.trafficmarkering.dto.campaign.CampaignStatusUpdateRequestDTO;
+import ru.trafficmarkering.dto.campaign.CampaignTransferRequestDTO;
 import ru.trafficmarkering.model.campaign.Campaign;
 
 import java.util.List;
@@ -30,6 +31,13 @@ public interface CampaignService {
 
     /** Удаляет объявление; если по нему уже есть отклики — 409. */
     void delete(UUID id);
+
+    /**
+     * Супер-админ передаёт объявление другому заказчику: тот становится владельцем, а зарезервированный
+     * бюджет переезжает из кошелька прежнего владельца в его кошелёк. Пока по объявлению нет откликов —
+     * иначе начисления креаторам уже списаны с прежнего владельца.
+     */
+    CampaignDTO transfer(UUID id, CampaignTransferRequestDTO request);
 
     /** Отклики по объявлению — для карточки объявления в кабинете заказчика. */
     List<ApplicationDTO> getApplications(UUID campaignId);
