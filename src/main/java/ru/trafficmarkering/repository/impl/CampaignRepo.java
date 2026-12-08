@@ -43,11 +43,11 @@ interface CampaignRepo extends JpaRepository<Campaign, UUID> {
     List<CampaignTotals> totalsByCustomer();
 
     @Query(value = "select percentile_cont(0.5) within group (order by rate_per_thousand_kopecks) from campaign "
-            + "where status <> 'DRAFT' and rate_per_thousand_kopecks > 0", nativeQuery = true)
+            + "where status not in ('DRAFT', 'AWAITING_BUDGET') and rate_per_thousand_kopecks > 0", nativeQuery = true)
     Double medianRatePerThousandKopecks();
 
     @Query(value = "select percentile_cont(0.5) within group (order by budget_kopecks) from campaign "
-            + "where status <> 'DRAFT' and budget_kopecks > 0", nativeQuery = true)
+            + "where status not in ('DRAFT', 'AWAITING_BUDGET') and budget_kopecks > 0", nativeQuery = true)
     Double medianBudgetKopecks();
 
     /**
@@ -59,7 +59,7 @@ interface CampaignRepo extends JpaRepository<Campaign, UUID> {
             + "percentile_cont(0.5) within group (order by budget_kopecks) as \"medianBudget\", "
             + "count(*) filter (where rate_per_thousand_kopecks < :rate) as \"lowerRate\", "
             + "count(*) filter (where budget_kopecks < :budget) as \"lowerBudget\" "
-            + "from campaign where topic = :topic and public_id <> :publicId and status <> 'DRAFT' "
+            + "from campaign where topic = :topic and public_id <> :publicId and status not in ('DRAFT', 'AWAITING_BUDGET') "
             + "and rate_per_thousand_kopecks > 0 and budget_kopecks > 0", nativeQuery = true)
     CampaignSegmentRow segmentStats(@Param("topic") String topic,
                                     @Param("publicId") String excludedPublicId,

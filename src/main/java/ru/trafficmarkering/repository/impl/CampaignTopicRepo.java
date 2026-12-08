@@ -22,7 +22,7 @@ interface CampaignTopicRepo extends JpaRepository<CampaignTopic, String> {
      * В LIKE экранируем «!»: обратный слеш Hibernate в нативных запросах путает с кавычкой.
      */
     @Query(value = "select t.* from campaign_topic t "
-            + "left join campaign c on c.topic = t.code and c.status <> 'DRAFT' "
+            + "left join campaign c on c.topic = t.code and c.status not in ('DRAFT', 'AWAITING_BUDGET') "
             + "where not t.archived and t.normalized_name like :contains escape '!' "
             + "group by t.code "
             + "order by t.normalized_name like :prefix escape '!' desc, count(c.id) desc, "
@@ -40,10 +40,10 @@ interface CampaignTopicRepo extends JpaRepository<CampaignTopic, String> {
     @Query(value = "select r.code as code, avg(r.rate) as \"averageRate\", count(*) as campaigns from ("
             + "select cr.topic_code as code, cr.rate_per_thousand_kopecks as rate from campaign_content_rate cr "
             + "join campaign c on c.id = cr.campaign_id "
-            + "where c.status <> 'DRAFT' and c.public_id <> :publicId and cr.topic_code in (:codes) "
+            + "where c.status not in ('DRAFT', 'AWAITING_BUDGET') and c.public_id <> :publicId and cr.topic_code in (:codes) "
             + "union all "
             + "select c.topic as code, c.rate_per_thousand_kopecks as rate from campaign c "
-            + "where c.status <> 'DRAFT' and c.public_id <> :publicId and c.topic in (:codes) "
+            + "where c.status not in ('DRAFT', 'AWAITING_BUDGET') and c.public_id <> :publicId and c.topic in (:codes) "
             + "and c.rate_per_thousand_kopecks > 0 "
             + "and not exists (select 1 from campaign_content_rate cr where cr.campaign_id = c.id)"
             + ") r group by r.code", nativeQuery = true)

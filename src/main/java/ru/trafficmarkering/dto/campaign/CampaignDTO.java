@@ -28,7 +28,7 @@ public record CampaignDTO(
         @Schema(description = "Уже начислено креаторам, в копейках") Long spentKopecks,
         @Schema(description = "Остаток бюджета, в копейках") Long remainingKopecks,
         @Schema(description = "С какой накопленной по объявлению суммы креатор может выводить заработанное, в копейках") Long minPayoutKopecks,
-        @Schema(description = "Статус: DRAFT, ACTIVE, PAUSED, COMPLETED") String status,
+        @Schema(description = "Статус: DRAFT, AWAITING_BUDGET, ACTIVE, PAUSED, COMPLETED") String status,
         @Schema(description = "Человекочитаемый статус", example = "Активно") String statusDescription,
         @Schema(description = "Площадки, с которых принимаются ролики: INSTAGRAM, TIKTOK, YOUTUBE_SHORTS") List<String> platforms,
         @Schema(description = "Регион, просмотры из которого оплачиваются: CIS, WORLD") String viewRegion,

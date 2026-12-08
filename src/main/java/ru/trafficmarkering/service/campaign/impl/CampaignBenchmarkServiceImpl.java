@@ -14,7 +14,6 @@ import ru.trafficmarkering.model.campaign.CampaignTopic;
 import ru.trafficmarkering.repository.CampaignSegmentStats;
 import ru.trafficmarkering.repository.GetterCampaign;
 import ru.trafficmarkering.model.User;
-import ru.trafficmarkering.model.campaign.CampaignStatus;
 import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.campaign.CampaignBenchmarkService;
 import ru.trafficmarkering.service.campaign.CampaignTopicService;
@@ -54,9 +53,9 @@ class CampaignBenchmarkServiceImpl implements CampaignBenchmarkService {
     @Transactional(readOnly = true)
     public CampaignSegmentDTO getSegment(String publicId) {
         boolean guest = !currentUserService.isAuthenticated();
-        // Черновик сравнивает со своим сегментом только сам заказчик (или админ) — остальным его как бы нет
+        // Неопубликованное сравнивает со своим сегментом только сам заказчик (или админ) — остальным его как бы нет
         Campaign campaign = getterCampaign.getByPublicId(publicId)
-                .filter(found -> found.getStatus() != CampaignStatus.DRAFT || (!guest && ownedByCurrentUser(found)))
+                .filter(found -> found.getStatus().isPublished() || (!guest && ownedByCurrentUser(found)))
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "Объявление не найдено: " + publicId));
         Long rate = positiveOrNull(campaign.getRatePerThousandKopecks());
