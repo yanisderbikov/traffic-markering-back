@@ -7,7 +7,9 @@ public enum WalletTransactionType {
     RELEASE("Возврат из объявления"),
     EARNING("Начисление за просмотры"),
     PAYOUT("Выплата USDT (TRC-20)"),
-    REFERRAL_REWARD("Партнёрское вознаграждение");
+    REFERRAL_REWARD("Партнёрское вознаграждение"),
+    /** Деньги из воздуха: админ зачислил вручную, без перевода. Включается только флагом окружения (dev) */
+    ADMIN_CREDIT("Начисление администратором");
 
     private final String description;
 
