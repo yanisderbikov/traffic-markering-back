@@ -111,17 +111,19 @@ class CampaignServiceImpl implements CampaignService {
     @Transactional
     public CampaignDTO create(CampaignCreateUpdateRequestDTO request) {
         User customer = currentUserService.require();
+        CampaignStatus status = request.getStatus() != null ? request.getStatus() : CampaignStatus.DRAFT;
         Campaign campaign = Campaign.builder()
                 .publicId(PublicIdGenerator.generateUnique(getterCampaign::existsByPublicId))
                 .customer(customer)
                 .spentKopecks(0L)
-                .status(request.getStatus() != null ? request.getStatus() : CampaignStatus.DRAFT)
+                .status(status)
                 .build();
         if (campaign.getStatus() == CampaignStatus.DRAFT && !unfinishedDrafts(customer).isEmpty()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "У вас уже есть незаконченный черновик — дозаполните его или начните заново");
         }
         apply(campaign, request);
+        campaign.setStatus(byBudget(campaign, status));
         requireFilledOutsideDraft(campaign);
         Campaign saved = saverCampaign.save(campaign);
         walletService.reallocate(saved, 0L, budgetOf(saved));
@@ -143,10 +145,13 @@ class CampaignServiceImpl implements CampaignService {
         requireBudgetCoversSpent(campaign, request.getBudgetKopecks());
         requirePromoTermsKept(campaign, request);
         apply(campaign, request);
-        if (request.getStatus() != null) {
-            requireNotBackToDraft(campaign, request.getStatus());
-            campaign.setStatus(request.getStatus());
+        CampaignStatus next = request.getStatus() != null ? request.getStatus() : campaign.getStatus();
+        requireNotBackToDraft(campaign, next);
+        if (request.getStatus() == null && waitedForBudget(campaign, previousBudget)) {
+            // На паузе стояла только из-за нулевого бюджета — бюджет выделен, запускаем без отдельного «запустить»
+            next = CampaignStatus.ACTIVE;
         }
+        campaign.setStatus(byBudget(campaign, next));
         requireFilledOutsideDraft(campaign);
         Campaign saved = saverCampaign.save(campaign);
         walletService.reallocate(saved, previousBudget, budgetOf(saved));
@@ -161,7 +166,7 @@ class CampaignServiceImpl implements CampaignService {
         requireNotBackToDraft(campaign, request.getStatus());
         boolean leavesDraft = campaign.getStatus() == CampaignStatus.DRAFT
                 && request.getStatus() != CampaignStatus.DRAFT;
-        campaign.setStatus(request.getStatus());
+        campaign.setStatus(byBudget(campaign, request.getStatus()));
         if (leavesDraft) {
             requireFilledOutsideDraft(campaign);
         }
@@ -204,14 +209,27 @@ class CampaignServiceImpl implements CampaignService {
                     "По объявлению уже есть отклики — начисления креаторам идут из кошелька нынешнего владельца, "
                             + "поэтому передать его нельзя");
         }
-        walletService.moveReserve(campaign, owner, recipient);
+        // Передаём только пустое объявление: так каждый рубль в бюджете проходит через кошелёк его владельца
+        // (ALLOCATION/RELEASE), и история денег у обоих сходится. Обнулённый бюджет вернётся прежнему владельцу
+        if (budgetOf(campaign) > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Сначала обнулите бюджет объявления — "
+                            + MoneyUtil.formatRubles(budgetOf(campaign)) + " вернутся в кошелёк нынешнего владельца. "
+                            + "Новый владелец выставит бюджет из своего кошелька");
+        }
         campaign.setCustomer(recipient);
         Campaign saved = saverCampaign.save(campaign);
         userNotifier.notify(recipient, "Вам передали кампанию",
-                "Кампания «" + saved.displayTitle() + "» теперь ваша: её можно дозаполнить, пополнить бюджет "
-                        + "и запустить из вашего кабинета.",
+                "Кампания «" + saved.displayTitle() + "» теперь ваша. " + transferNote(saved),
                 "Открыть кампанию", "/app/campaigns/" + saved.getId());
         return toDTO(saved, customerProfile(recipient));
+    }
+
+    private String transferNote(Campaign campaign) {
+        if (campaign.getStatus() == CampaignStatus.DRAFT) {
+            return "Её можно дозаполнить и запустить из вашего кабинета.";
+        }
+        return "Она на паузе, пока нет бюджета: пополните кошелёк и укажите бюджет — кампания запустится сама.";
     }
 
     @Override
@@ -401,6 +419,19 @@ class CampaignServiceImpl implements CampaignService {
         campaignDeleter.deleteById(campaign.getId());
     }
 
+    /**
+     * Запуск с нулевым бюджетом не ошибка, а пауза: заполненных офферов можно завести сколько угодно, креаторам
+     * они не видны, пока на них нет денег. Так админ собирает оффер для заказчика и передаёт ему; выделит владелец
+     * бюджет — оффер запустится сам (waitedForBudget).
+     */
+    private CampaignStatus byBudget(Campaign campaign, CampaignStatus requested) {
+        return requested == CampaignStatus.ACTIVE && budgetOf(campaign) == 0 ? CampaignStatus.PAUSED : requested;
+    }
+
+    private boolean waitedForBudget(Campaign campaign, long previousBudget) {
+        return campaign.getStatus() == CampaignStatus.PAUSED && previousBudget == 0 && budgetOf(campaign) > 0;
+    }
+
     private void requireNotBackToDraft(Campaign campaign, CampaignStatus next) {
         if (next == CampaignStatus.DRAFT && campaign.getStatus() != CampaignStatus.DRAFT) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -417,6 +448,10 @@ class CampaignServiceImpl implements CampaignService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Не заполнено: " + String.join(", ", missing)
                             + ". Без этого объявление можно сохранить только черновиком");
+        }
+        if (budgetOf(campaign) == 0) {
+            // Без бюджета объявление не работает: креаторы его не видят, порог вывода сверим, когда бюджет появится
+            return;
         }
         long minBudgetKopecks = campaignProperties.minBudgetKopecks();
         if (budgetOf(campaign) < minBudgetKopecks) {
