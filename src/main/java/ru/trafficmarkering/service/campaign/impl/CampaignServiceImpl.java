@@ -209,8 +209,14 @@ class CampaignServiceImpl implements CampaignService {
                     "По объявлению уже есть отклики — начисления креаторам идут из кошелька нынешнего владельца, "
                             + "поэтому передать его нельзя");
         }
-        // Бюджет уходит вместе с объявлением: он уже зарезервирован из кошелька прежнего владельца, и эти деньги
-        // остаются в объявлении — получателю платить не нужно, кошельки не двигаются
+        // Передаём только пустое объявление: так каждый рубль в бюджете проходит через кошелёк его владельца
+        // (ALLOCATION/RELEASE), и история денег у обоих сходится. Обнулённый бюджет вернётся прежнему владельцу
+        if (budgetOf(campaign) > 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Сначала обнулите бюджет объявления — "
+                            + MoneyUtil.formatRubles(budgetOf(campaign)) + " вернутся в кошелёк нынешнего владельца. "
+                            + "Новый владелец выставит бюджет из своего кошелька");
+        }
         campaign.setCustomer(recipient);
         Campaign saved = saverCampaign.save(campaign);
         userNotifier.notify(recipient, "Вам передали кампанию",
@@ -220,14 +226,10 @@ class CampaignServiceImpl implements CampaignService {
     }
 
     private String transferNote(Campaign campaign) {
-        long budget = budgetOf(campaign);
         if (campaign.getStatus() == CampaignStatus.DRAFT) {
             return "Её можно дозаполнить и запустить из вашего кабинета.";
         }
-        if (budget == 0) {
-            return "Она на паузе, пока нет бюджета: пополните кошелёк и укажите бюджет — кампания запустится сама.";
-        }
-        return "Бюджет " + MoneyUtil.formatRubles(budget) + " уже оплачен и перешёл к вам вместе с ней.";
+        return "Она на паузе, пока нет бюджета: пополните кошелёк и укажите бюджет — кампания запустится сама.";
     }
 
     @Override

@@ -435,6 +435,8 @@ class CampaignServiceImplTest {
     private Campaign superAdminDraft() {
         Campaign draft = campaign(CampaignStatus.DRAFT, "Кофе", Instant.now());
         draft.setCustomer(superAdmin);
+        // Передают только объявление без бюджета
+        draft.setBudgetKopecks(0L);
         when(currentUserService.require(Role.SUPER_ADMIN)).thenReturn(superAdmin);
         when(userRepository.findById(1L)).thenReturn(Optional.of(customer));
         when(userRepository.findById(6L)).thenReturn(Optional.of(creator));
@@ -458,17 +460,19 @@ class CampaignServiceImplTest {
     }
 
     @Test
-    void transferHandsOverPaidBudgetWithoutChargingRecipient() {
+    void transferRefusedWhileBudgetReserved() {
         Campaign offer = superAdminDraft();
         offer.setStatus(CampaignStatus.ACTIVE);
         offer.setBudgetKopecks(50_000_00L);
 
-        CampaignDTO dto = service.transfer(offer.getId(), new CampaignTransferRequestDTO(1L));
-
-        assertThat(dto.status()).isEqualTo("ACTIVE");
-        assertThat(dto.budgetKopecks()).isEqualTo(50_000_00L);
+        assertThatThrownBy(() -> service.transfer(offer.getId(), new CampaignTransferRequestDTO(1L)))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(statusOf(e)).isEqualTo(HttpStatus.CONFLICT);
+                    assertThat(e.getReason()).contains("обнулите бюджет");
+                });
+        assertThat(offer.getCustomer()).isSameAs(superAdmin);
         verifyNoInteractions(walletService);
-        verify(userNotifier).notify(eq(customer), anyString(), contains("уже оплачен"), anyString(), anyString());
+        verify(saverCampaign, never()).save(any());
     }
 
     @Test
@@ -480,6 +484,7 @@ class CampaignServiceImplTest {
         CampaignDTO dto = service.transfer(offer.getId(), new CampaignTransferRequestDTO(1L));
 
         assertThat(dto.status()).isEqualTo("PAUSED");
+        verifyNoInteractions(walletService);
         verify(userNotifier).notify(eq(customer), anyString(), contains("запустится сама"), anyString(),
                 eq("/app/campaigns/" + offer.getId()));
     }
