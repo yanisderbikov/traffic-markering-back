@@ -70,7 +70,7 @@ public class SuperAdminController {
         return ResponseEntity.ok(superAdminService.assignRole(request));
     }
 
-    /** Передать объявление другому заказчику вместе с зарезервированным бюджетом */
+    /** Передать объявление другому заказчику вместе с уже оплаченным бюджетом */
     @PostMapping("/campaigns/{id}/transfer")
     public ResponseEntity<CampaignDTO> transferCampaign(@PathVariable("id") UUID id,
                                                         @Valid @RequestBody CampaignTransferRequestDTO request) {

@@ -4,6 +4,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.application.Platform;
 import ru.trafficmarkering.model.campaign.Campaign;
+import ru.trafficmarkering.model.campaign.CampaignStatus;
 import ru.trafficmarkering.model.profile.CustomerProfile;
 
 import java.time.Instant;
@@ -28,8 +29,8 @@ public record CampaignDTO(
         @Schema(description = "Уже начислено креаторам, в копейках") Long spentKopecks,
         @Schema(description = "Остаток бюджета, в копейках") Long remainingKopecks,
         @Schema(description = "С какой накопленной по объявлению суммы креатор может выводить заработанное, в копейках") Long minPayoutKopecks,
-        @Schema(description = "Статус: DRAFT, AWAITING_BUDGET, ACTIVE, PAUSED, COMPLETED") String status,
-        @Schema(description = "Человекочитаемый статус", example = "Активно") String statusDescription,
+        @Schema(description = "Статус: DRAFT, ACTIVE, PAUSED, COMPLETED") String status,
+        @Schema(description = "Человекочитаемый статус; пауза без бюджета — «На паузе — ждёт бюджета»", example = "Активно") String statusDescription,
         @Schema(description = "Площадки, с которых принимаются ролики: INSTAGRAM, TIKTOK, YOUTUBE_SHORTS") List<String> platforms,
         @Schema(description = "Регион, просмотры из которого оплачиваются: CIS, WORLD") String viewRegion,
         @Schema(description = "Человекочитаемый регион просмотров", example = "СНГ") String viewRegionDescription,
@@ -91,7 +92,7 @@ public record CampaignDTO(
                 campaign.remainingKopecks(),
                 campaign.getMinPayoutKopecks(),
                 campaign.getStatus() != null ? campaign.getStatus().name() : null,
-                campaign.getStatus() != null ? campaign.getStatus().getDescription() : null,
+                statusDescription(campaign),
                 campaign.getPlatforms().stream().sorted().map(Platform::name).toList(),
                 campaign.viewRegion().name(),
                 campaign.viewRegion().getDescription(),
@@ -161,5 +162,16 @@ public record CampaignDTO(
                                    int applicationsCount,
                                    long totalViews) {
         return from(campaign, campaign.getCustomer(), customerProfile, photoUrl, materials, applicationsCount, totalViews);
+    }
+
+    /** Пауза без бюджета — не решение заказчика, а ожидание денег: так и пишем, чтобы было понятно, что делать. */
+    private static String statusDescription(Campaign campaign) {
+        if (campaign.getStatus() == null) {
+            return null;
+        }
+        boolean noBudget = campaign.getBudgetKopecks() == null || campaign.getBudgetKopecks() == 0;
+        return campaign.getStatus() == CampaignStatus.PAUSED && noBudget
+                ? "На паузе — ждёт бюджета"
+                : campaign.getStatus().getDescription();
     }
 }

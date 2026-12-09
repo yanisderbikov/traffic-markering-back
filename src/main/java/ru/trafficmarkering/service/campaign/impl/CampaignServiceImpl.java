@@ -147,7 +147,10 @@ class CampaignServiceImpl implements CampaignService {
         apply(campaign, request);
         CampaignStatus next = request.getStatus() != null ? request.getStatus() : campaign.getStatus();
         requireNotBackToDraft(campaign, next);
-        // Ждущее бюджета запускается само, как только бюджет выделен, — отдельно жать «запустить» не нужно
+        if (request.getStatus() == null && waitedForBudget(campaign, previousBudget)) {
+            // На паузе стояла только из-за нулевого бюджета — бюджет выделен, запускаем без отдельного «запустить»
+            next = CampaignStatus.ACTIVE;
+        }
         campaign.setStatus(byBudget(campaign, next));
         requireFilledOutsideDraft(campaign);
         Campaign saved = saverCampaign.save(campaign);
@@ -206,16 +209,25 @@ class CampaignServiceImpl implements CampaignService {
                     "По объявлению уже есть отклики — начисления креаторам идут из кошелька нынешнего владельца, "
                             + "поэтому передать его нельзя");
         }
-        walletService.moveReserve(campaign, owner, recipient);
+        // Бюджет уходит вместе с объявлением: он уже зарезервирован из кошелька прежнего владельца, и эти деньги
+        // остаются в объявлении — получателю платить не нужно, кошельки не двигаются
         campaign.setCustomer(recipient);
         Campaign saved = saverCampaign.save(campaign);
         userNotifier.notify(recipient, "Вам передали кампанию",
-                "Кампания «" + saved.displayTitle() + "» теперь ваша: "
-                        + (saved.getStatus() == CampaignStatus.AWAITING_BUDGET
-                        ? "пополните кошелёк и укажите в ней бюджет — она запустится сама."
-                        : "её можно дозаполнить, пополнить бюджет и запустить из вашего кабинета."),
+                "Кампания «" + saved.displayTitle() + "» теперь ваша. " + transferNote(saved),
                 "Открыть кампанию", "/app/campaigns/" + saved.getId());
         return toDTO(saved, customerProfile(recipient));
+    }
+
+    private String transferNote(Campaign campaign) {
+        long budget = budgetOf(campaign);
+        if (campaign.getStatus() == CampaignStatus.DRAFT) {
+            return "Её можно дозаполнить и запустить из вашего кабинета.";
+        }
+        if (budget == 0) {
+            return "Она на паузе, пока нет бюджета: пополните кошелёк и укажите бюджет — кампания запустится сама.";
+        }
+        return "Бюджет " + MoneyUtil.formatRubles(budget) + " уже оплачен и перешёл к вам вместе с ней.";
     }
 
     @Override
@@ -406,14 +418,16 @@ class CampaignServiceImpl implements CampaignService {
     }
 
     /**
-     * Запуск с нулевым бюджетом не ошибка, а «Ждёт бюджета»: так админ собирает оффер для заказчика, не тратя
-     * своих денег, и передаёт ему. Выделил владелец бюджет — объявление активно; обнулил — снова ждёт.
+     * Запуск с нулевым бюджетом не ошибка, а пауза: заполненных офферов можно завести сколько угодно, креаторам
+     * они не видны, пока на них нет денег. Так админ собирает оффер для заказчика и передаёт ему; выделит владелец
+     * бюджет — оффер запустится сам (waitedForBudget).
      */
     private CampaignStatus byBudget(Campaign campaign, CampaignStatus requested) {
-        if (!requested.isLaunch()) {
-            return requested;
-        }
-        return budgetOf(campaign) > 0 ? CampaignStatus.ACTIVE : CampaignStatus.AWAITING_BUDGET;
+        return requested == CampaignStatus.ACTIVE && budgetOf(campaign) == 0 ? CampaignStatus.PAUSED : requested;
+    }
+
+    private boolean waitedForBudget(Campaign campaign, long previousBudget) {
+        return campaign.getStatus() == CampaignStatus.PAUSED && previousBudget == 0 && budgetOf(campaign) > 0;
     }
 
     private void requireNotBackToDraft(Campaign campaign, CampaignStatus next) {

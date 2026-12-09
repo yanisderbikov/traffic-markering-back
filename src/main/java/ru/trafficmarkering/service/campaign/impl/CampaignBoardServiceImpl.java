@@ -10,6 +10,7 @@ import ru.trafficmarkering.dto.campaign.CampaignDTO;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.campaign.Campaign;
+import ru.trafficmarkering.model.campaign.CampaignStatus;
 import ru.trafficmarkering.model.profile.CustomerProfile;
 import ru.trafficmarkering.repository.GetterApplication;
 import ru.trafficmarkering.repository.GetterCampaign;
@@ -56,10 +57,10 @@ class CampaignBoardServiceImpl implements CampaignBoardService {
     public CampaignDTO getByPublicId(String publicId) {
         // Паузу и завершение не прячем: ссылку могли сохранить, пока объявление было активным,
         // и креатору честнее увидеть карточку со статусом «на паузе», чем 404.
-        // Черновик и ждущее бюджета — другое дело: они ещё не опубликованы, и бриф видит только заказчик
+        // Черновик — другое дело: он ещё не опубликован, и бриф с бюджетом видит только заказчик
         // (через /api/campaigns/{id}). Отвечаем так же, как на несуществующий номер, чтобы не подтверждать его
         Campaign campaign = getterCampaign.getByPublicId(publicId)
-                .filter(found -> found.getStatus().isPublished())
+                .filter(found -> found.getStatus() != CampaignStatus.DRAFT)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "Объявление не найдено: " + publicId));
         List<Application> applications = getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId());

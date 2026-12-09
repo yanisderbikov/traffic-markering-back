@@ -290,15 +290,15 @@ class CampaignServiceImplTest {
     }
 
     @Test
-    void launchWithZeroBudgetWaitsForBudgetInsteadOfRefusing() {
+    void launchWithZeroBudgetPausesInsteadOfRefusing() {
         campaignProperties.setMinBudgetRub(20_000);
         Campaign draft = filledDraft(0L);
 
         CampaignDTO launched = service.updateStatus(draft.getId(),
                 CampaignStatusUpdateRequestDTO.builder().status(CampaignStatus.ACTIVE).build());
 
-        assertThat(launched.status()).isEqualTo("AWAITING_BUDGET");
-        assertThat(launched.statusDescription()).isEqualTo("Ждёт бюджета");
+        assertThat(launched.status()).isEqualTo("PAUSED");
+        assertThat(launched.statusDescription()).isEqualTo("На паузе — ждёт бюджета");
     }
 
     @Test
@@ -313,56 +313,68 @@ class CampaignServiceImplTest {
     }
 
     @Test
-    void createLaunchedWithZeroBudgetWaitsForBudgetAndReservesNothing() {
-        Campaign template = filledDraft(0L);
-        CampaignCreateUpdateRequestDTO request = filledRequest(template, 0L);
+    void zeroBudgetOffersAreNotLimitedLikeDrafts() {
+        customerHas(filledDraft(0L), campaign(CampaignStatus.DRAFT, "Незаконченный", Instant.now()));
+        CampaignCreateUpdateRequestDTO request = filledRequest(filledDraft(0L), 0L);
         request.setStatus(CampaignStatus.ACTIVE);
 
         CampaignDTO created = service.create(request);
 
-        assertThat(created.status()).isEqualTo("AWAITING_BUDGET");
+        assertThat(created.status()).isEqualTo("PAUSED");
         verify(walletService).reallocate(any(Campaign.class), eq(0L), eq(0L));
     }
 
     @Test
-    void awaitingCampaignLaunchesItselfOnceOwnerAllocatesBudget() {
-        Campaign awaiting = filledDraft(0L);
-        awaiting.setStatus(CampaignStatus.AWAITING_BUDGET);
+    void pausedForLackOfBudgetLaunchesItselfOnceOwnerAllocatesBudget() {
+        Campaign waiting = filledDraft(0L);
+        waiting.setStatus(CampaignStatus.PAUSED);
 
-        CampaignDTO updated = service.update(awaiting.getId(), filledRequest(awaiting, 20_000_00L));
+        CampaignDTO updated = service.update(waiting.getId(), filledRequest(waiting, 20_000_00L));
 
         assertThat(updated.status()).isEqualTo("ACTIVE");
-        verify(walletService).reallocate(awaiting, 0L, 20_000_00L);
+        assertThat(updated.statusDescription()).isEqualTo("Активно");
+        verify(walletService).reallocate(waiting, 0L, 20_000_00L);
     }
 
     @Test
-    void awaitingCampaignStillRefusesBudgetBelowMinimum() {
-        campaignProperties.setMinBudgetRub(20_000);
-        Campaign awaiting = filledDraft(0L);
-        awaiting.setStatus(CampaignStatus.AWAITING_BUDGET);
+    void explicitPauseWinsOverAutoLaunch() {
+        Campaign waiting = filledDraft(0L);
+        waiting.setStatus(CampaignStatus.PAUSED);
+        CampaignCreateUpdateRequestDTO request = filledRequest(waiting, 20_000_00L);
+        request.setStatus(CampaignStatus.PAUSED);
 
-        assertThatThrownBy(() -> service.update(awaiting.getId(), filledRequest(awaiting, 5_000_00L)))
+        assertThat(service.update(waiting.getId(), request).status()).isEqualTo("PAUSED");
+    }
+
+    @Test
+    void pausedForLackOfBudgetStillRefusesBudgetBelowMinimum() {
+        campaignProperties.setMinBudgetRub(20_000);
+        Campaign waiting = filledDraft(0L);
+        waiting.setStatus(CampaignStatus.PAUSED);
+
+        assertThatThrownBy(() -> service.update(waiting.getId(), filledRequest(waiting, 5_000_00L)))
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         e -> assertThat(e.getReason()).startsWith("Минимальный бюджет объявления"));
         verify(saverCampaign, never()).save(any());
     }
 
     @Test
-    void awaitingCampaignKeepsWaitingWhileBudgetStaysZero() {
-        Campaign awaiting = filledDraft(0L);
-        awaiting.setStatus(CampaignStatus.AWAITING_BUDGET);
+    void pausedWithBudgetStaysPausedWhenBudgetChanges() {
+        Campaign paused = filledDraft(20_000_00L);
+        paused.setStatus(CampaignStatus.PAUSED);
 
-        CampaignDTO updated = service.update(awaiting.getId(), filledRequest(awaiting, 0L));
+        CampaignDTO updated = service.update(paused.getId(), filledRequest(paused, 30_000_00L));
 
-        assertThat(updated.status()).isEqualTo("AWAITING_BUDGET");
+        assertThat(updated.status()).isEqualTo("PAUSED");
+        assertThat(updated.statusDescription()).isEqualTo("На паузе");
     }
 
     @Test
-    void pausedCampaignStaysPausedWhenBudgetAllocated() {
-        Campaign paused = filledDraft(0L);
-        paused.setStatus(CampaignStatus.PAUSED);
+    void activeCampaignWithBudgetZeroedGoesOnPause() {
+        Campaign active = filledDraft(20_000_00L);
+        active.setStatus(CampaignStatus.ACTIVE);
 
-        CampaignDTO updated = service.update(paused.getId(), filledRequest(paused, 20_000_00L));
+        CampaignDTO updated = service.update(active.getId(), filledRequest(active, 0L));
 
         assertThat(updated.status()).isEqualTo("PAUSED");
     }
@@ -434,27 +446,40 @@ class CampaignServiceImplTest {
     }
 
     @Test
-    void transferMakesRecipientOwnerMovesReserveAndNotifies() {
+    void transferMakesRecipientOwnerAndNotifies() {
         Campaign draft = superAdminDraft();
 
         CampaignDTO dto = service.transfer(draft.getId(), new CampaignTransferRequestDTO(1L));
 
         assertThat(draft.getCustomer()).isSameAs(customer);
         assertThat(dto.customerId()).isEqualTo(1L);
-        verify(walletService).moveReserve(draft, superAdmin, customer);
         verify(userNotifier).notify(eq(customer), anyString(), contains("Кофе"), anyString(),
                 eq("/app/campaigns/" + draft.getId()));
     }
 
     @Test
-    void transferOfOfferAwaitingBudgetTellsRecipientItLaunchesOnceFunded() {
+    void transferHandsOverPaidBudgetWithoutChargingRecipient() {
         Campaign offer = superAdminDraft();
-        offer.setStatus(CampaignStatus.AWAITING_BUDGET);
+        offer.setStatus(CampaignStatus.ACTIVE);
+        offer.setBudgetKopecks(50_000_00L);
+
+        CampaignDTO dto = service.transfer(offer.getId(), new CampaignTransferRequestDTO(1L));
+
+        assertThat(dto.status()).isEqualTo("ACTIVE");
+        assertThat(dto.budgetKopecks()).isEqualTo(50_000_00L);
+        verifyNoInteractions(walletService);
+        verify(userNotifier).notify(eq(customer), anyString(), contains("уже оплачен"), anyString(), anyString());
+    }
+
+    @Test
+    void transferOfOfferWithoutBudgetTellsRecipientItLaunchesOnceFunded() {
+        Campaign offer = superAdminDraft();
+        offer.setStatus(CampaignStatus.PAUSED);
         offer.setBudgetKopecks(0L);
 
         CampaignDTO dto = service.transfer(offer.getId(), new CampaignTransferRequestDTO(1L));
 
-        assertThat(dto.status()).isEqualTo("AWAITING_BUDGET");
+        assertThat(dto.status()).isEqualTo("PAUSED");
         verify(userNotifier).notify(eq(customer), anyString(), contains("запустится сама"), anyString(),
                 eq("/app/campaigns/" + offer.getId()));
     }
