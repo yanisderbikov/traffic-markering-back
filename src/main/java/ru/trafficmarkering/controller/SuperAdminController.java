@@ -76,7 +76,7 @@ public class SuperAdminController {
         return ResponseEntity.ok(superAdminService.assignRole(request));
     }
 
-    /** Включено ли ручное зачисление на этом окружении (WALLET_ADMIN_CREDIT_ENABLED, только dev) */
+    /** Включено ли ручное зачисление на этом окружении (только Railway development и локально) */
     @GetMapping("/wallet-credit")
     public ResponseEntity<AdminCreditStatusDTO> walletCreditStatus() {
         return ResponseEntity.ok(adminCreditService.status());

@@ -88,7 +88,7 @@ class AdminCreditServiceImplTest {
     void refusesWhenDisabledByFlag() {
         assertThatThrownBy(() -> service(false).credit(2L, request(100L, null)))
                 .isInstanceOf(ResponseStatusException.class)
-                .hasMessageContaining("WALLET_ADMIN_CREDIT_ENABLED");
+                .hasMessageContaining("только на dev");
         assertThat(wallet.balance()).isEqualTo(100_00L);
         verify(saverWalletTransaction, never()).save(any());
     }

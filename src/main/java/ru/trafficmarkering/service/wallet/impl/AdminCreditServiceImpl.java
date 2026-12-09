@@ -1,6 +1,7 @@
 package ru.trafficmarkering.service.wallet.impl;
 
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -33,11 +34,26 @@ class AdminCreditServiceImpl implements AdminCreditService {
     private final CurrentUserService currentUserService;
     private final boolean enabled;
 
+    /**
+     * Включено, только если окружение Railway совпадает с wallet.admin-credit-environment (development).
+     * RAILWAY_ENVIRONMENT_NAME Railway задаёт сам; локально его нет — считаем это dev
+     */
+    @Autowired
     AdminCreditServiceImpl(WalletLedger ledger,
                            OperationReader operationReader,
                            UserRepository userRepository,
                            CurrentUserService currentUserService,
-                           @Value("${wallet.admin-credit-enabled:false}") boolean enabled) {
+                           @Value("${wallet.admin-credit-environment}") String creditEnvironment,
+                           @Value("${RAILWAY_ENVIRONMENT_NAME:development}") String currentEnvironment) {
+        this(ledger, operationReader, userRepository, currentUserService,
+                creditEnvironment.equals(currentEnvironment));
+    }
+
+    AdminCreditServiceImpl(WalletLedger ledger,
+                           OperationReader operationReader,
+                           UserRepository userRepository,
+                           CurrentUserService currentUserService,
+                           boolean enabled) {
         this.ledger = ledger;
         this.operationReader = operationReader;
         this.userRepository = userRepository;
@@ -57,7 +73,7 @@ class AdminCreditServiceImpl implements AdminCreditService {
         User admin = currentUserService.require(Role.SUPER_ADMIN);
         if (!enabled) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN,
-                    "Ручное зачисление на этом окружении выключено (WALLET_ADMIN_CREDIT_ENABLED)");
+                    "Ручное зачисление работает только на dev-окружении");
         }
         User recipient = requireWalletOwner(userId);
         Wallet wallet = ledger.lockWallet(recipient);
