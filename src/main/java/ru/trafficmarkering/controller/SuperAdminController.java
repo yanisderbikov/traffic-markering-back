@@ -7,6 +7,7 @@ import ru.trafficmarkering.service.notify.BroadcastService;
 import io.swagger.v3.oas.annotations.Hidden;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
@@ -26,11 +27,15 @@ import ru.trafficmarkering.dto.admin.PlatformDashboardDTO;
 import ru.trafficmarkering.dto.admin.PlatformSeriesDTO;
 import ru.trafficmarkering.dto.campaign.CampaignDTO;
 import ru.trafficmarkering.dto.campaign.CampaignTransferRequestDTO;
+import ru.trafficmarkering.dto.wallet.AdminCreditRequestDTO;
+import ru.trafficmarkering.dto.wallet.AdminCreditStatusDTO;
+import ru.trafficmarkering.dto.wallet.OperationDetailDTO;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.repository.SeriesStep;
 import ru.trafficmarkering.service.admin.PlatformDashboardService;
 import ru.trafficmarkering.service.admin.SuperAdminService;
 import ru.trafficmarkering.service.campaign.CampaignService;
+import ru.trafficmarkering.service.wallet.AdminCreditService;
 
 import java.util.List;
 import java.util.Map;
@@ -47,6 +52,7 @@ public class SuperAdminController {
     private final PlatformDashboardService platformDashboardService;
     private final BroadcastService broadcastService;
     private final CampaignService campaignService;
+    private final AdminCreditService adminCreditService;
 
     @GetMapping("/dashboard")
     public ResponseEntity<PlatformDashboardDTO> dashboard(@RequestParam(required = false) Integer days) {
@@ -68,6 +74,19 @@ public class SuperAdminController {
     @PostMapping("/users")
     public ResponseEntity<AdminUserDTO> assignRole(@Valid @RequestBody AssignRoleRequestDTO request) {
         return ResponseEntity.ok(superAdminService.assignRole(request));
+    }
+
+    /** Включено ли ручное зачисление на этом окружении (только Railway development и локально) */
+    @GetMapping("/wallet-credit")
+    public ResponseEntity<AdminCreditStatusDTO> walletCreditStatus() {
+        return ResponseEntity.ok(adminCreditService.status());
+    }
+
+    /** Зачислить деньги на кошелёк пользователя без перевода: проводка ADMIN_CREDIT. 403 — выключено флагом */
+    @PostMapping("/users/{userId}/wallet-credit")
+    public ResponseEntity<OperationDetailDTO> creditWallet(@PathVariable("userId") Long userId,
+                                                           @Valid @RequestBody AdminCreditRequestDTO request) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(adminCreditService.credit(userId, request));
     }
 
     /** Передать объявление с нулевым бюджетом другому заказчику */
