@@ -23,6 +23,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 /**
@@ -35,6 +36,9 @@ import java.util.stream.Collectors;
 class LedgerCreatorRatingSource implements CreatorRatingSource {
 
     private static final String DELETED_CAMPAIGN_TITLE = "Объявление удалено";
+
+    /** Что-то@что-то.что-то где угодно в строке: «ivan@mail.ru», «Иван (ivan@mail.ru)» */
+    private static final Pattern EMAIL = Pattern.compile("[^\\s@]+@[^\\s@]+\\.[^\\s@]+");
 
     private static final Comparator<Tally> BY_EARNED = Comparator
             .comparingLong(Tally::earned).reversed()
@@ -64,11 +68,24 @@ class LedgerCreatorRatingSource implements CreatorRatingSource {
         List<CreatorStanding> standings = new ArrayList<>(ordered.size());
         for (int i = 0; i < ordered.size(); i++) {
             Tally tally = ordered.get(i);
-            String name = displayNames.getOrDefault(tally.userId(), tally.accountName());
+            String name = publicName(tally.userId(), displayNames.get(tally.userId()), tally.accountName());
             standings.add(new CreatorStanding(i + 1, tally.userId(), name, tally.earned(),
                     tally.campaigns(), tally.lastEarningAt()));
         }
         return new CreatorRatingSnapshot(standings, now);
+    }
+
+    /**
+     * Имя для рейтинга: из профиля, иначе из учётной записи. Имя с почтой внутри не показываем —
+     * некоторые при регистрации пишут адрес вместо имени, а рейтинг видят все вошедшие.
+     */
+    static String publicName(Long userId, String displayName, String accountName) {
+        for (String candidate : new String[]{displayName, accountName}) {
+            if (hasText(candidate) && !EMAIL.matcher(candidate).find()) {
+                return candidate.trim();
+            }
+        }
+        return "Креатор #" + userId;
     }
 
     /** Отображаемое имя из профиля креатора — там, где он его заполнил. */

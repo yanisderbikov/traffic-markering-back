@@ -83,6 +83,28 @@ class LedgerCreatorRatingSourceTest {
     }
 
     @Test
+    void neverShowsEmailAsName() {
+        User emailNamed = user(7L, "danya@gmail.com", Role.CREATOR);
+        User profileWithEmail = user(8L, "Даня", Role.CREATOR);
+        when(getterWalletTransaction.getByType(WalletTransactionType.EARNING)).thenReturn(List.of(
+                earning(emailNamed, shoes, 200_00L, "2026-12-01T10:00:00Z"),
+                earning(profileWithEmail, shoes, 100_00L, "2026-12-01T10:00:00Z")));
+        when(getterCreatorProfile.getAllByUserIds(any())).thenReturn(List.of(
+                CreatorProfile.builder().user(profileWithEmail).displayName("Даня (dan@ya.ru)").build()));
+
+        assertThat(source.load().standings()).extracting(CreatorStanding::name)
+                .containsExactly("Креатор #7", "Даня");
+    }
+
+    @Test
+    void publicNameKeepsOrdinaryNamesAndFallsBackToNumber() {
+        assertThat(LedgerCreatorRatingSource.publicName(1L, " Boris ", "Борис")).isEqualTo("Boris");
+        assertThat(LedgerCreatorRatingSource.publicName(1L, null, "@boris_shorts")).isEqualTo("@boris_shorts");
+        assertThat(LedgerCreatorRatingSource.publicName(1L, "a@b.co", "ANNA@MAIL.RU")).isEqualTo("Креатор #1");
+        assertThat(LedgerCreatorRatingSource.publicName(2L, " ", null)).isEqualTo("Креатор #2");
+    }
+
+    @Test
     void emptyLedgerGivesEmptyRatingWithoutProfileLookup() {
         when(getterWalletTransaction.getByType(WalletTransactionType.EARNING)).thenReturn(List.of());
 
