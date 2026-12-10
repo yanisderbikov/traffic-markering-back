@@ -56,6 +56,7 @@ public class WebSecurityConfig {
                     .requestMatchers("/api/files/placement-proof/**").hasRole("CREATOR")
                     .requestMatchers("/api/wallet/**").hasRole("CUSTOMER")
                     .requestMatchers("/api/earnings/**").hasRole("CREATOR")
+                    .requestMatchers("/api/rating/**").authenticated()
                     .requestMatchers("/api/partner/**").hasRole("CUSTOMER")
                     // ── Пользовательские роли ──
                     .requestMatchers("/api/campaigns/**").hasAnyRole("CUSTOMER", "ADMIN")
