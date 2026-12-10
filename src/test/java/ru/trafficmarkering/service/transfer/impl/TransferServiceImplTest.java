@@ -28,6 +28,7 @@ import ru.trafficmarkering.repository.SaverTransfer;
 import ru.trafficmarkering.repository.SaverWallet;
 import ru.trafficmarkering.repository.SaverWalletTransaction;
 import ru.trafficmarkering.service.auth.CurrentUserService;
+import ru.trafficmarkering.service.transfer.TransferService;
 import ru.trafficmarkering.service.partner.ReferralRewardService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
 import ru.trafficmarkering.service.storage.FileStorage;
@@ -499,5 +500,72 @@ class TransferServiceImplTest {
         assertThat(rows.get(0).status()).isEqualTo("PENDING");
         assertThat(rows.get(0).destination().label()).isEqualTo("TRON · " + TRON);
         assertThat(rows.get(1).destination().label()).isEqualTo("Кошелёк TRON");
+    }
+
+    @Test
+    void topUpsListPutsOpenRequestsFirst() {
+        WalletTransaction confirmed = WalletTransaction.builder().id(301L).publicId("TU000301").wallet(customerWallet)
+                .type(WalletTransactionType.TOP_UP).amountKopecks(100_00L).balanceAfterKopecks(0L)
+                .status(WalletTransactionStatus.CONFIRMED).createdAt(Instant.now().plusSeconds(60)).build();
+        WalletTransaction open = topUp(WalletTransactionStatus.PENDING);
+        when(getterWalletTransaction.getByType(WalletTransactionType.TOP_UP)).thenReturn(List.of(confirmed, open));
+
+        List<OperationRowDTO> rows = service.topUps();
+
+        assertThat(rows).extracting(OperationRowDTO::publicId).containsExactly("TU000300", "TU000301");
+        verify(currentUserService).require(Role.FINANCE_MANAGER);
+    }
+
+    @Test
+    void markPayoutSentRefusesTopUp() {
+        topUp(WalletTransactionStatus.PENDING);
+
+        assertThatThrownBy(() -> service.markPayoutSent("TU000300",
+                TransferSentRequestDTO.builder().txId("tx").proofKeys(PROOFS).build()))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.getReason()).isEqualTo("Это не заявка на выплату");
+                });
+    }
+
+    @Test
+    void cancelTopUpRefusesOwnWithdrawal() {
+        WalletTransaction withdrawal = WalletTransaction.builder().id(400L).publicId("WD000400").wallet(customerWallet)
+                .type(WalletTransactionType.WITHDRAWAL).amountKopecks(-100_00L).balanceAfterKopecks(900_00L)
+                .status(WalletTransactionStatus.PENDING).build();
+        when(getterWalletTransaction.getByPublicIdForUpdate("WD000400")).thenReturn(Optional.of(withdrawal));
+
+        assertThatThrownBy(() -> service.cancelTopUp("WD000400"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.getReason()).isEqualTo("Это не заявка на пополнение");
+                });
+        assertThat(withdrawal.getStatus()).isEqualTo(WalletTransactionStatus.PENDING);
+    }
+
+    @Test
+    void confirmTopUpWithoutTransferIsNotFoundAndKeepsBalance() {
+        topUp(WalletTransactionStatus.SENT);
+        when(getterTransfer.getByTransactionId(300L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.confirmTopUp("TU000300"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+                    assertThat(e.getReason()).isEqualTo("Перевод не найден для операции TU000300");
+                });
+        assertThat(customerWallet.balance()).isEqualTo(1_000_00L);
+    }
+
+    @Test
+    void rateBootstrapNeverBreaksStartup() {
+        TransferService transfers = mock(TransferService.class);
+        when(transfers.fixMissingUsdtRates()).thenReturn(2).thenReturn(0).thenThrow(new IllegalStateException("нет курса"));
+        TransferRateBootstrap bootstrap = new TransferRateBootstrap(transfers);
+
+        bootstrap.run(null);
+        bootstrap.run(null);
+        bootstrap.run(null);
+
+        verify(transfers, org.mockito.Mockito.times(3)).fixMissingUsdtRates();
     }
 }

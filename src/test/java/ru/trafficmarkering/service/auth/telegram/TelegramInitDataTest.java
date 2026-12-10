@@ -71,6 +71,73 @@ class TelegramInitDataTest {
         assertThatThrownBy(() -> verifier.verify("user=x")).isInstanceOf(ResponseStatusException.class);
     }
 
+    private static void assertInvalid(TelegramInitData verifier, String initData) {
+        assertThatThrownBy(() -> verifier.verify(initData))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode().value()).isEqualTo(401);
+                    assertThat(e.getReason()).isEqualTo("Не удалось проверить вход из Telegram.");
+                });
+    }
+
+    @Test
+    void botWithoutTokenRejectsWith503() {
+        assertThatThrownBy(() -> verifier(" ").verify(signed(fields(NOW), TOKEN)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode().value()).isEqualTo(503));
+    }
+
+    @Test
+    void rejectsEmptyOversizedAndUnsignedData() {
+        assertInvalid(verifier, null);
+        assertInvalid(verifier, " ");
+        assertInvalid(verifier, "a=" + "x".repeat(8192));
+        assertInvalid(verifier, "=junk&noeq&user=x");
+        assertInvalid(verifier, signed(fields(NOW), TOKEN).replaceAll("hash=[0-9a-f]+", "hash=zz-not-hex"));
+    }
+
+    @Test
+    void ignoresPairsWithoutKeyWhenCheckingSignature() {
+        var launch = verifier.verify("=orphan&broken&" + signed(fields(NOW), TOKEN));
+        assertThat(launch.user().id()).isEqualTo(555L);
+    }
+
+    @Test
+    void rejectsSignedButMalformedFields() {
+        Map<String, String> badDate = new TreeMap<>(fields(NOW));
+        badDate.put("auth_date", "yesterday");
+        assertInvalid(verifier, signed(badDate, TOKEN));
+
+        Map<String, String> badJson = new TreeMap<>(fields(NOW));
+        badJson.put("user", "{not json");
+        assertInvalid(verifier, signed(badJson, TOKEN));
+
+        Map<String, String> noId = new TreeMap<>(fields(NOW));
+        noId.put("user", "{\"first_name\":\"Аня\"}");
+        assertInvalid(verifier, signed(noId, TOKEN));
+
+        Map<String, String> negativeId = new TreeMap<>(fields(NOW));
+        negativeId.put("user", "{\"id\":-5}");
+        assertInvalid(verifier, signed(negativeId, TOKEN));
+
+        Map<String, String> noUser = new TreeMap<>(fields(NOW));
+        noUser.remove("user");
+        assertInvalid(verifier, signed(noUser, TOKEN));
+    }
+
+    @Test
+    void userWithoutNamesFallsBackToUsernameOrDefault() {
+        Map<String, String> bare = new TreeMap<>(fields(NOW));
+        bare.put("user", "{\"id\":7}");
+        bare.remove("start_param");
+        var launch = verifier.verify(signed(bare, TOKEN));
+        assertThat(launch.user().username()).isNull();
+        assertThat(launch.user().displayName()).isEqualTo("Пользователь Telegram");
+        assertThat(launch.startParam()).isNull();
+        assertThat(new TelegramAuthService.TgUser(7, "nick", " ", null).displayName()).isEqualTo("nick");
+        assertThat(new TelegramAuthService.TgUser(7, " ", null, null).displayName()).isEqualTo("Пользователь Telegram");
+        assertThat(new TelegramAuthService.TgUser(7, null, "Я".repeat(300), null).displayName()).hasSize(255);
+    }
+
     @Test
     void rejectsStaleData() {
         assertThatThrownBy(() -> verifier.verify(signed(fields(NOW - TelegramInitData.MAX_AGE.getSeconds() - 1), TOKEN)))

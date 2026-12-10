@@ -83,4 +83,64 @@ class StudioCaptionsTest {
         assertThatThrownBy(() -> StudioCaptions.toAss(List.of(new StudioCaptions.Cue(20, 30.0, "поздно")),
                 settings, 720, 1280, 10, null)).isInstanceOf(StudioException.class);
     }
+
+    @Test
+    void rejectsOversizedAndEmptyFiles() {
+        assertThatThrownBy(() -> StudioCaptions.fromText("а".repeat(StudioCaptions.LIMIT_BYTES)))
+                .hasMessage("Субтитры — до 256 КБ.");
+        assertThatThrownBy(() -> StudioCaptions.fromBytes(new byte[0])).hasMessageContaining("до 256 КБ");
+        assertThatThrownBy(() -> StudioCaptions.fromBytes(null)).hasMessageContaining("до 256 КБ");
+        assertThatThrownBy(() -> StudioCaptions.fromText("WEBVTT\n\nNOTE только заголовки --> нет"))
+                .hasMessage("В файле нет фраз с таймкодами.");
+    }
+
+    @Test
+    void decodesUtf16WithBom() {
+        byte[] data = "1\n00:00:01,000 --> 00:00:02,000\nДве\nстроки".getBytes(StandardCharsets.UTF_16);
+        assertThat(StudioCaptions.fromBytes(data)).containsExactly(new StudioCaptions.Cue(1.0, 2.0, "Две\nстроки"));
+    }
+
+    @Test
+    void reportsBlockWithoutTimingOrWithBadTime() {
+        assertThatThrownBy(() -> StudioCaptions.fromText("00:00:01,000 --> 00:00:02,000\nОк\n\n2"))
+                .hasMessage("Проверьте таймкоды и текст в блоке 2.");
+        assertThatThrownBy(() -> StudioCaptions.fromText("00:61:00,000 --> 01:62:00,000\nМинуты"))
+                .hasMessage("Проверьте таймкоды и текст в блоке 1.");
+    }
+
+    @Test
+    void limitsNumberOfCues() {
+        StringBuilder srt = new StringBuilder();
+        for (int i = 0; i <= StudioCaptions.MAX_CUES; i++) {
+            srt.append(String.format(java.util.Locale.ROOT, "00:%02d:%02d,000 --> 00:%02d:%02d,500\nф\n\n",
+                    i / 60 % 60, i % 60, i / 60 % 60, i % 60));
+        }
+        assertThatThrownBy(() -> StudioCaptions.fromText(srt.toString())).hasMessageContaining("до 2000 фраз");
+    }
+
+    @Test
+    void retimesTrimmedSourceWithoutPause() {
+        List<StudioCaptions.Cue> result = StudioCaptions.retimeSource(List.of(
+                new StudioCaptions.Cue(0, 1.0, "обрезано"),
+                new StudioCaptions.Cue(3, null, "до конца")), 2, 5, null, 0);
+        assertThat(result).containsExactly(new StudioCaptions.Cue(1, 5.0, "до конца"));
+    }
+
+    @Test
+    void assSkipsCuesOutsideVideoAndAppliesStyle() {
+        StudioSettings settings = new StudioSettings();
+        settings.setCaptionStyle("box");
+        settings.setCaptionPosition("top");
+        settings.setCaptionSize("large");
+        String ass = StudioCaptions.toAss(List.of(
+                new StudioCaptions.Cue(1, 1.001, "миг"),
+                new StudioCaptions.Cue(12, 15.0, "поздно"),
+                new StudioCaptions.Cue(2, null, "до конца")), settings, 1080, 1920, 10, new int[]{100, 900});
+        assertThat(ass).contains("Dialogue: 0,0:00:02.00,0:00:10.00,Default,,0,0,0,,до конца")
+                .doesNotContain("миг").doesNotContain("поздно")
+                .contains(",&H28000000,").contains("Style: Default,DejaVu Sans,125,");
+        settings.setCaptionStyle("yellow");
+        assertThat(StudioCaptions.toAss(List.of(new StudioCaptions.Cue(0, 1.0, "a\\b")), settings, 720, 1280, 5, null))
+                .contains("&H0043DBFF").contains("a\\\u200bb");
+    }
 }

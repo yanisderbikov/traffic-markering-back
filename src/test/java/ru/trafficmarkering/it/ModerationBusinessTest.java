@@ -1,0 +1,340 @@
+package ru.trafficmarkering.it;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import ru.trafficmarkering.model.Role;
+import ru.trafficmarkering.model.application.ApplicationStatus;
+import ru.trafficmarkering.service.moderation.ModerationQueue;
+import ru.trafficmarkering.service.moderation.ModeratorRoster;
+
+import java.sql.Timestamp;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ThreadLocalRandom;
+import java.util.stream.StreamSupport;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * Модерация роликов: очередь админа на сайте, список менеджеров у супер-админа и решения менеджеров
+ * из Telegram-бота. Бот в тестах без токена, поэтому в Telegram ничего не уходит: заявки заводятся
+ * в базе напрямую, а решение менеджера — вызовом очереди, как это делает бот по нажатию кнопки.
+ */
+class ModerationBusinessTest extends BusinessTest {
+
+    private static final String MODERATORS = "/api/superadmin/moderators";
+
+    @Autowired
+    private ModerationQueue queue;
+
+    @Autowired
+    private ModeratorRoster roster;
+
+    // ── данные ──────────────────────────────────────────────────────────────────
+
+    /** Ролик на модерации: заказчик, активное объявление, креатор и его отклик в статусе PENDING */
+    private UUID pendingApplication(String campaignTitle) {
+        String customerEmail = uniqueEmail("mod-customer");
+        register(customerEmail, "Заказчик", Role.CUSTOMER, null);
+        String creatorEmail = uniqueEmail("mod-creator");
+        register(creatorEmail, "Креатор Аня", Role.CREATOR, null);
+        long customerId = userId(customerEmail);
+        long creatorId = userId(creatorEmail);
+
+        UUID campaign = UUID.randomUUID();
+        jdbc.update("""
+                insert into campaign (id, public_id, customer_id, title, description, rate_per_thousand_kopecks,
+                                      budget_kopecks, min_payout_kopecks, status, view_region, created_at, updated_at)
+                values (?, ?, ?, ?, 'Снять обзор продукта', 15000, 1000000, 500000, 'ACTIVE', 'WORLD', now(), now())
+                """, campaign, publicId(), customerId, campaignTitle);
+        UUID application = UUID.randomUUID();
+        jdbc.update("""
+                insert into application (id, public_id, campaign_id, creator_id, platform, video_url, video_key,
+                                         status, created_at, updated_at, submitted_at)
+                values (?, ?, ?, ?, 'TIKTOK', ?, ?, 'PENDING', now(), now(), now())
+                """, application, publicId(), campaign, creatorId,
+                "https://www.tiktok.com/@anya/video/" + ThreadLocalRandom.current().nextLong(1, Long.MAX_VALUE),
+                "it/" + application + ".mp4");
+        return application;
+    }
+
+    private long userId(String email) {
+        return jdbc.queryForObject("select id from users where username = ?", Long.class, email);
+    }
+
+    private static String publicId() {
+        return UUID.randomUUID().toString().replace("-", "").substring(0, 10).toUpperCase();
+    }
+
+    private static String uniqueUsername() {
+        return "it_mod_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+    }
+
+    private static long uniqueTelegramId() {
+        return ThreadLocalRandom.current().nextLong(1_000_000L, Long.MAX_VALUE);
+    }
+
+    /** Менеджер в списке супер-админа, уже заходивший в бота */
+    private long linkedModerator(String username, long telegramId) {
+        putModerators(List.of("@" + username)).andExpect(status().isOk());
+        assertThat(roster.access(telegramId, username, "Иван Петров", telegramId)).isPresent();
+        return jdbc.queryForObject("select id from moderator where username = ?", Long.class, username);
+    }
+
+    /**
+     * Заявка у менеджера, карточка в Telegram ещё не отправлена (message_id пуст) — правка сообщения не нужна.
+     * chatId null — снятие заявки не шлёт менеджеру пояснение.
+     */
+    private long activeAssignment(UUID application, long moderatorId, Long chatId) {
+        String publicId = jdbc.queryForObject("select public_id from application where id = ?", String.class, application);
+        Instant now = Instant.now();
+        return jdbc.queryForObject("""
+                insert into moderation_assignment (application_id, application_public_id, moderator_id, status, chat_id,
+                                                   assigned_at, expires_at)
+                values (?, ?, ?, 'ACTIVE', ?, ?, ?) returning id
+                """, Long.class, application, publicId, moderatorId, chatId,
+                Timestamp.from(now), Timestamp.from(now.plus(Duration.ofMinutes(30))));
+    }
+
+    private String assignmentStatus(long id) {
+        return jdbc.queryForObject("select status from moderation_assignment where id = ?", String.class, id);
+    }
+
+    private Resp putModerators(List<String> usernames) {
+        return putAs(superAdmin(), Map.of("usernames", usernames), MODERATORS);
+    }
+
+    private static JsonNode moderator(JsonNode list, String username) {
+        return StreamSupport.stream(list.path("moderators").spliterator(), false)
+                .filter(m -> m.path("username").asText().equals(username))
+                .findFirst()
+                .orElseThrow(() -> new AssertionError("Нет менеджера " + username + " в " + list));
+    }
+
+    // ── список менеджеров ───────────────────────────────────────────────────────
+
+    @Test
+    void superAdminManagesModeratorList() {
+        String ivan = uniqueUsername();
+        String maria = uniqueUsername();
+
+        JsonNode list = read(putModerators(List.of("@" + ivan + ", https://t.me/" + maria)).andExpect(status().isOk()));
+
+        assertThat(list.path("botEnabled").asBoolean()).isFalse();
+        assertThat(list.path("holdMinutes").asInt()).isEqualTo(30);
+        JsonNode first = moderator(list, ivan);
+        assertThat(first.path("enabled").asBoolean()).isTrue();
+        assertThat(first.path("linked").asBoolean()).isFalse();
+        assertThat(first.path("active").asBoolean()).isTrue();
+        assertThat(first.path("schedule").asText()).isEqualTo("часы не настроены");
+        assertThat(moderator(list, maria).path("enabled").asBoolean()).isTrue();
+
+        // Убрали из списка — запись остаётся ради истории, но выключена
+        JsonNode shorter = read(putModerators(List.of(ivan)).andExpect(status().isOk()));
+        assertThat(moderator(shorter, maria).path("enabled").asBoolean()).isFalse();
+
+        // Админ делает менеджера неактивным и снова активным
+        JsonNode paused = read(patchAs(superAdmin(), Map.of("active", false), MODERATORS + "/{u}", "@" + ivan)
+                .andExpect(status().isOk()));
+        assertThat(moderator(paused, ivan).path("active").asBoolean()).isFalse();
+        JsonNode stillPaused = read(getAs(superAdmin(), MODERATORS).andExpect(status().isOk()));
+        assertThat(moderator(stillPaused, ivan).path("active").asBoolean()).isFalse();
+        patchAs(superAdmin(), Map.of("active", true), MODERATORS + "/{u}", ivan).andExpect(status().isOk());
+        assertThat(moderator(read(getAs(superAdmin(), MODERATORS)), ivan).path("active").asBoolean()).isTrue();
+    }
+
+    @Test
+    void moderatorListRejectsGarbageAndStrangers() {
+        putModerators(List.of("@ok_moderator кириллица"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("кириллица")));
+        patchAs(superAdmin(), Map.of("active", true), MODERATORS + "/{u}", uniqueUsername())
+                .andExpect(status().isNotFound());
+        getAs(customer(), MODERATORS).andExpect(status().isForbidden());
+        getAs(staff(Role.ADMIN), MODERATORS).andExpect(status().isForbidden());
+    }
+
+    @Test
+    void outsiderCannotTakeOverLinkedUsername() {
+        String username = uniqueUsername();
+        long owner = uniqueTelegramId();
+        linkedModerator(username, owner);
+
+        // другой Telegram-аккаунт с тем же ником в бота не пустят
+        assertThat(roster.access(uniqueTelegramId(), username, "Самозванец", 1L)).isEmpty();
+        // а владелец заходит по Telegram ID, даже сменив ник
+        assertThat(roster.access(owner, "renamed_user", null, owner)).isPresent();
+        JsonNode list = read(getAs(superAdmin(), MODERATORS));
+        assertThat(moderator(list, username).path("linked").asBoolean()).isTrue();
+        assertThat(moderator(list, username).path("displayName").asText()).isEqualTo("Иван Петров");
+    }
+
+    // ── решения менеджера из бота ───────────────────────────────────────────────
+
+    @Test
+    void customReasonFromBotRejectsApplication() {
+        String username = uniqueUsername();
+        long telegramId = uniqueTelegramId();
+        long moderatorId = linkedModerator(username, telegramId);
+        UUID application = pendingApplication("Кампания для отказа");
+        long assignment = activeAssignment(application, moderatorId, telegramId);
+
+        // «Своя причина»: следующее сообщение менеджера станет причиной
+        assertThat(queue.ownsActive(assignment, telegramId)).isTrue();
+        assertThat(queue.awaitReason(assignment, telegramId, true)).isTrue();
+        assertThat(queue.awaitingReason(telegramId)).contains(assignment);
+
+        ModerationQueue.Outcome outcome = queue.decide(assignment, telegramId, ApplicationStatus.REJECTED, "Нет интеграции");
+
+        assertThat(outcome).isEqualTo(new ModerationQueue.Outcome(true, "Отклонено"));
+        Map<String, Object> row = jdbc.queryForMap(
+                "select status, rejection_reason, moderated_by_moderator from application where id = ?", application);
+        assertThat(row.get("status")).isEqualTo("REJECTED");
+        assertThat(row.get("rejection_reason")).isEqualTo("Нет интеграции");
+        assertThat(((Number) row.get("moderated_by_moderator")).longValue()).isEqualTo(moderatorId);
+        assertThat(assignmentStatus(assignment)).isEqualTo("DECIDED");
+        assertThat(queue.awaitingReason(telegramId)).isEmpty();
+
+        // повторное нажатие по закрытой заявке ничего не решает
+        assertThat(queue.decide(assignment, telegramId, ApplicationStatus.APPROVED, null))
+                .isEqualTo(new ModerationQueue.Outcome(false, "Заявка уже закрыта"));
+
+        // журнал решений и счётчики у супер-админа
+        JsonNode log = read(getAs(superAdmin(), MODERATORS + "/decisions?username=@" + username).andExpect(status().isOk()));
+        assertThat(log).hasSize(1);
+        assertThat(log.get(0).path("campaignTitle").asText()).isEqualTo("Кампания для отказа");
+        assertThat(log.get(0).path("creatorName").asText()).isEqualTo("Креатор Аня");
+        assertThat(log.get(0).path("decision").asText()).isEqualTo("REJECTED");
+        assertThat(log.get(0).path("reason").asText()).isEqualTo("Нет интеграции");
+        assertThat(log.get(0).path("applicationStatus").asText()).isEqualTo("REJECTED");
+        assertThat(log.get(0).path("moderatorLabel").asText()).isEqualTo("@" + username + " (Иван Петров)");
+        JsonNode all = read(getAs(superAdmin(), MODERATORS + "/decisions?limit=500").andExpect(status().isOk()));
+        assertThat(all.findValuesAsText("id")).contains(String.valueOf(assignment));
+
+        JsonNode me = moderator(read(getAs(superAdmin(), MODERATORS)), username);
+        assertThat(me.path("rejected").asLong()).isEqualTo(1);
+        assertThat(me.path("approved").asLong()).isZero();
+        assertThat(me.path("decidedLastDay").asLong()).isEqualTo(1);
+        assertThat(me.path("activeApplication").isNull()).isTrue();
+        assertThat(roster.stats(moderatorId)).containsExactly(0, 1, 0, 1);
+    }
+
+    @Test
+    void botApprovalStartsAccrualForApplication() {
+        String username = uniqueUsername();
+        long telegramId = uniqueTelegramId();
+        long moderatorId = linkedModerator(username, telegramId);
+        UUID application = pendingApplication("Кампания для одобрения");
+        long assignment = activeAssignment(application, moderatorId, telegramId);
+
+        JsonNode before = moderator(read(getAs(superAdmin(), MODERATORS)), username);
+        assertThat(before.path("activeApplication").asText())
+                .isEqualTo(jdbc.queryForObject("select public_id from application where id = ?", String.class, application));
+
+        // чужой менеджер кнопку не нажмёт
+        assertThat(queue.decide(assignment, uniqueTelegramId(), ApplicationStatus.APPROVED, null).done()).isFalse();
+        assertThat(queue.decide(assignment, telegramId, ApplicationStatus.APPROVED, null))
+                .isEqualTo(new ModerationQueue.Outcome(true, "Принято"));
+
+        assertThat(jdbc.queryForObject("select status from application where id = ?", String.class, application))
+                .isEqualTo("APPROVED");
+        assertThat(assignmentStatus(assignment)).isEqualTo("DECIDED");
+        assertThat(roster.stats(moderatorId)).containsExactly(1, 0, 0, 1);
+    }
+
+    @Test
+    void siteDecisionWinsOverStaleBotButton() {
+        String username = uniqueUsername();
+        long telegramId = uniqueTelegramId();
+        long moderatorId = linkedModerator(username, telegramId);
+        UUID application = pendingApplication("Кампания для гонки");
+        long assignment = activeAssignment(application, moderatorId, null);
+
+        // админ успел одобрить на сайте
+        patchAs(staff(Role.ADMIN), Map.of("status", "APPROVED"), "/api/admin/moderation/applications/{id}", application)
+                .andExpect(status().isOk());
+
+        ModerationQueue.Outcome outcome = queue.decide(assignment, telegramId, ApplicationStatus.REJECTED, "Поздно");
+
+        assertThat(outcome.done()).isFalse();
+        assertThat(outcome.toast()).startsWith("Отклик уже не ждёт модерации");
+        Map<String, Object> row = jdbc.queryForMap(
+                "select status, rejection_reason, moderated_by_moderator from application where id = ?", application);
+        assertThat(row.get("status")).isEqualTo("APPROVED");
+        assertThat(row.get("rejection_reason")).isNull();
+        assertThat(row.get("moderated_by_moderator")).isNull();
+        // заявка в боте не закрылась решением — её снимет диспетчер
+        assertThat(assignmentStatus(assignment)).isEqualTo("ACTIVE");
+        jdbc.update("update moderation_assignment set status = 'CANCELLED', closed_at = now() where id = ?", assignment);
+    }
+
+    @Test
+    void removedModeratorReturnsAssignmentToQueue() {
+        String username = uniqueUsername();
+        long telegramId = uniqueTelegramId();
+        long moderatorId = linkedModerator(username, telegramId);
+        UUID application = pendingApplication("Кампания для снятия");
+        long assignment = activeAssignment(application, moderatorId, null);
+        assertThat(roster.waiting()).isGreaterThanOrEqualTo(0);
+
+        JsonNode list = read(putModerators(List.of(uniqueUsername())).andExpect(status().isOk()));
+
+        assertThat(moderator(list, username).path("enabled").asBoolean()).isFalse();
+        assertThat(assignmentStatus(assignment)).isEqualTo("CANCELLED");
+        // убранного менеджера бот больше не пускает
+        assertThat(roster.access(telegramId, username, null, telegramId)).isEmpty();
+        assertThat(queue.ownsActive(assignment, telegramId)).isFalse();
+    }
+
+    // ── очередь модерации админа на сайте ───────────────────────────────────────
+
+    @Test
+    void adminModeratesQueueOnSite() {
+        String admin = staff(Role.ADMIN);
+        UUID application = pendingApplication("Кампания на сайте");
+
+        JsonNode queueBefore = read(getAs(admin, "/api/admin/moderation/applications").andExpect(status().isOk()));
+        assertThat(queueBefore.findValuesAsText("id")).contains(application.toString());
+
+        String url = "/api/admin/moderation/applications/{id}";
+        patchAs(admin, Map.of("status", "REJECTED"), url, application)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Укажите причину отказа: её увидит креатор"));
+        patchAs(admin, Map.of(), url, application)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Статус обязателен"));
+        patchAs(admin, Map.of("status", "COMPLETED"), url, application)
+                .andExpect(status().isBadRequest());
+        patchAs(admin, Map.of("status", "APPROVED"), url, UUID.randomUUID())
+                .andExpect(status().isNotFound());
+
+        patchAs(admin, Map.of("status", "APPROVED"), url, application)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("APPROVED"));
+
+        JsonNode queueAfter = read(getAs(admin, "/api/admin/moderation/applications").andExpect(status().isOk()));
+        assertThat(queueAfter.findValuesAsText("id")).doesNotContain(application.toString());
+        patchAs(admin, Map.of("status", "REJECTED", "reason", "Передумали"), url, application)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.startsWith("Отклик уже не ждёт модерации")));
+    }
+
+    @Test
+    void moderationQueueOnlyForAdmins() {
+        getAs(creator(), "/api/admin/moderation/applications").andExpect(status().isForbidden());
+        getAs(null, "/api/admin/moderation/applications").andExpect(status().is4xxClientError());
+    }
+
+    @Test
+    void webhookIsClosedWhileBotIsNotConfigured() {
+        call(post("/api/telegram/moderation/webhook"), null, Map.of("update_id", 1))
+                .andExpect(status().isNotFound());
+    }
+}

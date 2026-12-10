@@ -50,10 +50,11 @@ public final class PromoLinks {
         if (!"https".equalsIgnoreCase(uri.getScheme())) {
             return Optional.of("Рекламная ссылка должна начинаться с https://");
         }
-        if (uri.getRawUserInfo() != null) {
+        if (uri.getRawUserInfo() != null
+                || (uri.getHost() == null && uri.getRawAuthority() != null && uri.getRawAuthority().contains("@"))) {
             return Optional.of("В рекламной ссылке не должно быть логина и пароля");
         }
-        String host = normalizeHost(uri.getHost());
+        String host = normalizeHost(hostOf(uri));
         if (host == null || !host.contains(".") || host.startsWith(".") || host.endsWith(".")) {
             return Optional.of("В рекламной ссылке нет адреса сайта");
         }
@@ -148,7 +149,7 @@ public final class PromoLinks {
         if (!scheme.equals("https") && !scheme.equals("http")) {
             return null;
         }
-        String host = normalizeHost(uri.getHost());
+        String host = normalizeHost(hostOf(uri));
         if (host == null) {
             return null;
         }
@@ -157,6 +158,29 @@ public final class PromoLinks {
             path = path.substring(0, path.length() - 1);
         }
         return new Parsed(host, decode(path), query(uri.getRawQuery()));
+    }
+
+    /**
+     * Хост ссылки. Для нелатинского домена (пример.рф) {@link URI#getHost()} возвращает null: URI считает такой
+     * адрес «реестровым», поэтому хост берём из authority без логина и порта, а в punycode его переводит normalizeHost.
+     */
+    private static String hostOf(URI uri) {
+        if (uri.getHost() != null) {
+            return uri.getHost();
+        }
+        String authority = uri.getAuthority();
+        if (authority == null || authority.startsWith("[")) {
+            return null;
+        }
+        int at = authority.lastIndexOf('@');
+        if (at >= 0) {
+            authority = authority.substring(at + 1);
+        }
+        int colon = authority.lastIndexOf(':');
+        if (colon >= 0) {
+            authority = authority.substring(0, colon);
+        }
+        return authority;
     }
 
     private static String normalizeHost(String host) {

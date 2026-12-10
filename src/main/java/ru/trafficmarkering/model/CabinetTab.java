@@ -19,6 +19,7 @@ public enum CabinetTab {
     USERS("/app/admin/users", "Пользователи", "Люди", "users", false),
     BROADCASTS("/app/admin/broadcasts", "Рассылки", "Рассылки", "bell", false),
     STUDIO("/app/studio", "Видео-студия", "Студия", "play", false),
+    RATING("/app/rating", "Рейтинг креаторов", "Рейтинг", "trophy", false),
     PROFILE("/app/profile", "Профиль", "Профиль", "user", true);
 
     private final String path;
