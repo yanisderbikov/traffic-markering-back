@@ -162,4 +162,58 @@ class ScrapeSocialVerificationServiceImplTest {
                         e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
         verify(api, never()).profile(any(), any());
     }
+
+    @Test
+    void scrapeCreatorsWithoutKeyIsServiceUnavailable() {
+        when(api.isConfigured()).thenReturn(false);
+
+        assertThatThrownBy(() -> service(true).confirm("tiktok", "creator"))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+        verify(api, never()).profile(any(), any());
+    }
+
+    @Test
+    void unparsableAccountIsBadRequest() {
+        assertThatThrownBy(() -> service(true).start("tiktok", "https://vk.com/creator"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.getReason()).contains("Не разобрали аккаунт TikTok");
+                });
+        verify(api, never()).profile(any(), any());
+    }
+
+    @Test
+    void scrapeCreatorsOutageIsBadGateway() {
+        when(api.profile(Platform.TIKTOK, REF)).thenThrow(new ScrapeCreatorsException(500, "upstream"));
+
+        assertThatThrownBy(() -> service(true).start("tiktok", "creator"))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY));
+    }
+
+    @Test
+    void unknownPrivacyOutsideInstagramAsksToOpenProfile() {
+        when(api.profile(Platform.TIKTOK, REF)).thenReturn(
+                new ScrapeProfile("tt-1", null, "Creator", null, 1L, code, UNKNOWN));
+
+        assertThatThrownBy(() -> service(true).start("tiktok", "creator"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.getReason()).contains("Не поняли, открыт ли профиль @creator в TikTok");
+                });
+    }
+
+    @Test
+    void youtubeCodeGoesToChannelDescription() {
+        ProfileRef channel = ProfileRef.parse(Platform.YOUTUBE_SHORTS, "@creator").orElseThrow();
+        when(api.profile(Platform.YOUTUBE_SHORTS, channel)).thenReturn(
+                new ScrapeProfile("UC-1", "creator", "Creator", null, 10L, "", PUBLIC));
+
+        SocialVerificationDTO dto = service(true).start("youtube", "@creator");
+
+        assertThat(dto.code()).isEqualTo(codes.codeFor(2L, Platform.YOUTUBE_SHORTS, "UC-1"));
+        assertThat(dto.codeFound()).isFalse();
+        assertThat(dto.codePlacement()).isEqualTo("описании канала YouTube (раздел «О канале»)");
+    }
 }

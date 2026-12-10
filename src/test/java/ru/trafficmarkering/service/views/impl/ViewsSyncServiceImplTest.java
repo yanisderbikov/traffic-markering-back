@@ -2,6 +2,7 @@ package ru.trafficmarkering.service.views.impl;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
@@ -107,6 +108,65 @@ class ViewsSyncServiceImplTest {
 
         verify(saverViewSnapshot, never()).save(any());
         verify(saverApplication, never()).save(any());
+    }
+
+    @Test
+    void captureOfUnknownApplicationIsNotFound() {
+        UUID missing = UUID.randomUUID();
+        when(getterApplication.getById(missing)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.captureNow(missing))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
+    }
+
+    @Test
+    void captureWithoutVideoIsBadRequest() {
+        Application noVideo = application(campaign(), null, ApplicationStatus.PENDING, 0L);
+        Application noPlatform = application(campaign(), "https://youtu.be/a", ApplicationStatus.PENDING, 0L);
+        noPlatform.setPlatform(null);
+        when(getterApplication.getById(noVideo.getId())).thenReturn(Optional.of(noVideo));
+        when(getterApplication.getById(noPlatform.getId())).thenReturn(Optional.of(noPlatform));
+
+        for (UUID id : List.of(noVideo.getId(), noPlatform.getId())) {
+            assertThatThrownBy(() -> service.captureNow(id))
+                    .isInstanceOfSatisfying(ResponseStatusException.class,
+                            e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST));
+        }
+        verify(provider, never()).fetchViews(anyLong(), anyCollection());
+    }
+
+    @Test
+    void captureWithoutProviderForPlatformIsServiceUnavailable() {
+        Application tiktok = application(campaign(), "https://www.tiktok.com/@a/video/1", ApplicationStatus.PENDING, 0L);
+        tiktok.setPlatform(Platform.TIKTOK);
+        when(getterApplication.getById(tiktok.getId())).thenReturn(Optional.of(tiktok));
+
+        assertThatThrownBy(() -> service.captureNow(tiktok.getId()))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+                    assertThat(e.getReason()).contains("TikTok");
+                });
+    }
+
+    @Test
+    void captureWhenProviderFailsOrReturnsNegativeIsBadGateway() {
+        Application application = application(campaign(), "https://youtu.be/a", ApplicationStatus.PENDING, 0L);
+        when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
+        when(provider.fetchViews(anyLong(), anyCollection())).thenThrow(new IllegalStateException("quota"));
+
+        assertThatThrownBy(() -> service.captureNow(application.getId()))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY));
+
+        org.mockito.Mockito.reset(provider);
+        setUp();
+        when(provider.fetchViews(anyLong(), anyCollection()))
+                .thenReturn(Map.of("https://youtu.be/a", ViewCount.total(-1L)));
+        assertThatThrownBy(() -> service.captureNow(application.getId()))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_GATEWAY));
+        verify(saverViewSnapshot, never()).save(any());
     }
 
     private Campaign campaign() {

@@ -79,4 +79,30 @@ class StudioSettingsTest {
         assertThat(copy).isEqualTo(settings);
         assertThat(settings.copy()).isEqualTo(settings);
     }
+
+    @Test
+    void rejectsOutOfRangeValues() {
+        StudioSettings negativeStart = new StudioSettings();
+        negativeStart.setStart(-1.0);
+        assertThatThrownBy(() -> negativeStart.validate(false, false, true)).hasMessage("Проверьте параметры монтажа.");
+
+        StudioSettings tinyOverlay = new StudioSettings();
+        tinyOverlay.setMode("overlay");
+        tinyOverlay.setSize(10.0);
+        assertThatThrownBy(() -> tinyOverlay.validate(false, false, true)).hasMessage("Проверьте параметры монтажа.");
+
+        StudioSettings oddLimit = new StudioSettings();
+        oddLimit.setSizeLimit(7);
+        assertThatThrownBy(() -> oddLimit.validate(false, false, true)).hasMessage("Проверьте параметры монтажа.");
+
+        StudioSettings noFormat = new StudioSettings();
+        noFormat.setFormat(null);
+        assertThatThrownBy(() -> noFormat.validate(false, false, true)).hasMessage("Проверьте параметры монтажа.");
+
+        StudioSettings adminStart = new StudioSettings();
+        adminStart.setStart(500.0);
+        adminStart.setSize(50.0);
+        assertThat(adminStart.validate(true, false, true).sizeEffective()).isEqualTo(50.0);
+        assertThatThrownBy(() -> adminStart.validate(false, false, true)).isInstanceOf(StudioException.class);
+    }
 }
