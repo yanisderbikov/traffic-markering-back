@@ -1,0 +1,202 @@
+package ru.trafficmarkering.it;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import ru.trafficmarkering.model.Role;
+import ru.trafficmarkering.service.task.EarningsCreditTask;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.startsWith;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+
+/**
+ * Заработок креатора: начисление по одобренным роликам «созревает» за окно удержания (7 дней),
+ * ночная задача переносит его в кошелёк, креатор выводит деньги в USDT через финансиста.
+ */
+class EarningsBusinessTest extends CreatorFlowSupport {
+
+    @Autowired
+    private EarningsCreditTask earningsCreditTask;
+
+    @Test
+    void earningsMatureIntoWalletAndCreatorWithdraws() {
+        Actor customer = fundedCustomer(FUNDS);
+        UUID campaignId = launchCampaign(customer);
+        Actor creator = newCreator();
+        UUID applicationId = submittedApplication(creator, campaignId);
+        decide(customer, applicationId, "APPROVED", null).andExpect(status().isOk());
+        postViews(applicationId, 30_000L, null).andExpect(status().isOk());
+
+        // Просмотры только что сняты — в кошелёк ещё рано
+        earningsCreditTask.process();
+        JsonNode fresh = getAs(creator.token(), "/api/earnings").andExpect(status().isOk()).json();
+        assertThat(fresh.get("balanceKopecks").asLong()).isZero();
+        assertThat(fresh.get("pendingKopecks").asLong()).isEqualTo(300_000L);
+        assertThat(fresh.get("payoutAvailable").asBoolean()).isFalse();
+        assertThat(fresh.get("commissionPercent").asInt()).isEqualTo(10);
+
+        // Замер отлежал неделю, а с тех пор просмотров стало больше: в кошелёк уходит созревшее
+        ageSnapshots(applicationId, Duration.ofDays(8));
+        postViews(applicationId, 40_000L, null).andExpect(status().isOk());
+        earningsCreditTask.process();
+
+        JsonNode wallet = getAs(creator.token(), "/api/earnings").andExpect(status().isOk()).json();
+        assertThat(wallet.get("balanceKopecks").asLong()).isEqualTo(300_000L);
+        assertThat(wallet.get("earnedKopecks").asLong()).isEqualTo(300_000L);
+        assertThat(wallet.get("pendingKopecks").asLong()).isEqualTo(100_000L);
+        assertThat(wallet.get("payoutAvailable").asBoolean()).isTrue();
+        assertThat(myApplication(creator, applicationId).get("creditedKopecks").asLong()).isEqualTo(300_000L);
+
+        JsonNode operations = getAs(creator.token(), "/api/earnings/operations").andExpect(status().isOk()).json();
+        assertThat(operations).hasSize(1);
+        assertThat(operations.get(0).get("type").asText()).isEqualTo("EARNING");
+        assertThat(operations.get(0).get("amountKopecks").asLong()).isEqualTo(300_000L);
+        String earningId = operations.get(0).get("publicId").asText();
+        getAs(creator.token(), "/api/earnings/operations/{id}", earningId).andExpect(status().isOk())
+                .andExpect(jsonPath("$.transaction.type").value("EARNING"))
+                .andExpect(jsonPath("$.transaction.balanceAfterKopecks").value(300_000));
+        // Чужую операцию не видно
+        getAs(newCreator().token(), "/api/earnings/operations/{id}", earningId).andExpect(status().isNotFound());
+
+        // Вывод: адрес TRON проверяется, больше баланса не вывести
+        postAs(creator.token(), Map.of("amountKopecks", 100_000L, "tronAddress", "0xNotTron"), "/api/earnings/payouts")
+                .andExpect(status().isBadRequest());
+        postAs(creator.token(), Map.of("amountKopecks", 300_001L, "tronAddress", TRON), "/api/earnings/payouts")
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value(startsWith("Свободных средств не хватает")));
+        postAs(creator.token(), Map.of("amountKopecks", 0L, "tronAddress", TRON), "/api/earnings/payouts")
+                .andExpect(status().isBadRequest());
+        // Подтвердить получение нельзя, пока финансист не отправил; а на сам EARNING — не заявка
+        postAs(creator.token(), null, "/api/earnings/payouts/{id}/confirm", earningId)
+                .andExpect(status().isBadRequest());
+
+        JsonNode payout = postAs(creator.token(), Map.of("amountKopecks", 200_000L, "tronAddress", " " + TRON + " "),
+                "/api/earnings/payouts").andExpect(status().isCreated()).json();
+        String payoutId = payout.at("/transaction/publicId").asText();
+        assertThat(payout.at("/transaction/status").asText()).isEqualTo("PENDING");
+        assertThat(payout.at("/transfer/tronAddress").asText()).isEqualTo(TRON);
+        assertThat(payout.at("/transfer/commissionKopecks").asLong()).isEqualTo(20_000L);
+        JsonNode reserved = getAs(creator.token(), "/api/earnings").andExpect(status().isOk()).json();
+        assertThat(reserved.get("balanceKopecks").asLong()).isEqualTo(100_000L);
+        assertThat(reserved.get("reservedKopecks").asLong()).isEqualTo(200_000L);
+
+        postAs(creator.token(), null, "/api/earnings/payouts/{id}/confirm", payoutId).andExpect(status().isConflict());
+        postAs(creator.token(), null, "/api/earnings/payouts/{id}/cancel", payoutId).andExpect(status().isOk())
+                .andExpect(jsonPath("$.transaction.status").value("CANCELLED"));
+        postAs(creator.token(), null, "/api/earnings/payouts/{id}/cancel", payoutId).andExpect(status().isConflict());
+        assertThat(getAs(creator.token(), "/api/earnings").json().get("balanceKopecks").asLong()).isEqualTo(300_000L);
+
+        // Вторая заявка: финансист отправил, креатор подтвердил получение
+        String secondId = postAs(creator.token(), Map.of("amountKopecks", 250_000L, "tronAddress", TRON),
+                "/api/earnings/payouts").andExpect(status().isCreated()).json().at("/transaction/publicId").asText();
+        Actor finance = newStaff(Role.FINANCE_MANAGER);
+        postAs(finance.token(), Map.of("txId", "tron-tx-1", "proofKeys", List.of("transfer-proofs/receipt.png")),
+                "/api/finance/payouts/{id}/sent", secondId).andExpect(status().isOk())
+                .andExpect(jsonPath("$.transaction.status").value("SENT"));
+        postAs(creator.token(), null, "/api/earnings/payouts/{id}/cancel", secondId).andExpect(status().isConflict());
+        postAs(newCreator().token(), null, "/api/earnings/payouts/{id}/confirm", secondId)
+                .andExpect(status().isNotFound());
+        postAs(creator.token(), null, "/api/earnings/payouts/{id}/confirm", secondId).andExpect(status().isOk())
+                .andExpect(jsonPath("$.transaction.status").value("CONFIRMED"))
+                .andExpect(jsonPath("$.transfer.txId").value("tron-tx-1"));
+
+        JsonNode paid = getAs(creator.token(), "/api/earnings").andExpect(status().isOk()).json();
+        assertThat(paid.get("balanceKopecks").asLong()).isEqualTo(50_000L);
+        assertThat(paid.get("paidOutKopecks").asLong()).isEqualTo(250_000L);
+        assertThat(paid.get("reservedKopecks").asLong()).isZero();
+        assertThat(getAs(creator.token(), "/api/earnings/operations").json()).hasSize(3);
+        getAs(creator.token(), "/api/earnings/operations/{id}", "NOPE0000").andExpect(status().isNotFound());
+    }
+
+    @Test
+    void campaignThresholdAndMinimumViewsHoldMoney() {
+        Actor customer = fundedCustomer(FUNDS);
+        // Порог вывода по объявлению — 500 ₽
+        UUID campaignId = launchCampaign(customer, Map.of("minPayoutKopecks", 50_000L));
+        Actor creator = newCreator();
+        UUID applicationId = submittedApplication(creator, campaignId);
+        decide(customer, applicationId, "APPROVED", null).andExpect(status().isOk());
+        postViews(applicationId, 2_000L, null).andExpect(status().isOk());
+        ageSnapshots(applicationId, Duration.ofDays(8));
+
+        // 200 ₽ меньше порога — ждут
+        postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
+        assertThat(getAs(creator.token(), "/api/earnings").json().get("balanceKopecks").asLong()).isZero();
+
+        // Начислено 600 ₽ — порог пройден, но созрели только 200 ₽ недельной давности
+        postViews(applicationId, 6_000L, null).andExpect(status().isOk());
+        postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
+        JsonNode wallet = getAs(creator.token(), "/api/earnings").json();
+        assertThat(wallet.get("balanceKopecks").asLong()).isEqualTo(20_000L);
+        assertThat(wallet.get("pendingKopecks").asLong()).isEqualTo(40_000L);
+
+        // Объявление платит только с 10 000 просмотров на ролик
+        UUID strict = launchCampaign(customer, Map.of("minPaidViews", 10_000L));
+        UUID small = submittedApplication(creator, strict);
+        decide(customer, small, "APPROVED", null).andExpect(status().isOk());
+        postViews(small, 9_000L, null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.accruedKopecks").value(0));
+        postViews(small, 10_000L, null).andExpect(status().isOk())
+                .andExpect(jsonPath("$.accruedKopecks").value(100_000));
+    }
+
+    @Test
+    void blockedCreatorKeepsNothingFlowingAndCannotWithdraw() {
+        Actor customer = fundedCustomer(FUNDS);
+        UUID campaignId = launchCampaign(customer);
+        Actor creator = newCreator();
+        UUID applicationId = submittedApplication(creator, campaignId);
+        decide(customer, applicationId, "APPROVED", null).andExpect(status().isOk());
+        postViews(applicationId, 10_000L, null).andExpect(status().isOk());
+        ageSnapshots(applicationId, Duration.ofDays(8));
+
+        Actor admin = newStaff(Role.ADMIN);
+        patchAs(admin.token(), Map.of("trustLevel", "BLOCKED"), "/api/admin/fraud/creators/{id}/trust", creator.id())
+                .andExpect(status().isOk());
+        earningsCreditTask.process();
+
+        JsonNode wallet = getAs(creator.token(), "/api/earnings").andExpect(status().isOk()).json();
+        assertThat(wallet.get("balanceKopecks").asLong()).isZero();
+        assertThat(wallet.get("pendingKopecks").asLong()).isZero();
+        assertThat(wallet.get("payoutAvailable").asBoolean()).isFalse();
+        postAs(creator.token(), Map.of("amountKopecks", 1_000L, "tronAddress", TRON), "/api/earnings/payouts")
+                .andExpect(status().isForbidden());
+
+        // Разблокировали вручную до «ограничен»: каждый ролик теперь ждёт ручной проверки антифрода
+        patchAs(admin.token(), Map.of("trustLevel", "RESTRICTED", "note", "Последний шанс"),
+                "/api/admin/fraud/creators/{id}/trust", creator.id()).andExpect(status().isOk())
+                .andExpect(jsonPath("$.trustLevel").value("RESTRICTED"))
+                .andExpect(jsonPath("$.manual").value(true))
+                .andExpect(jsonPath("$.note").value("Последний шанс"));
+        earningsCreditTask.process();
+        assertThat(getAs(creator.token(), "/api/earnings").json().get("balanceKopecks").asLong()).isZero();
+
+        patchAs(admin.token(), Map.of("decision", "VERIFIED", "comment", "Смотрели статистику"),
+                "/api/admin/fraud/applications/{id}/review", applicationId).andExpect(status().isOk())
+                .andExpect(jsonPath("$.application.fraudStatus").value("VERIFIED"))
+                .andExpect(jsonPath("$.fraudReviewComment").value("Смотрели статистику"));
+        earningsCreditTask.process();
+        assertThat(getAs(creator.token(), "/api/earnings").json().get("balanceKopecks").asLong())
+                .isEqualTo(100_000L);
+    }
+
+    @Test
+    void earningsAreCreatorOnly() {
+        Actor customer = fundedCustomer(1L);
+        getAs(customer.token(), "/api/earnings").andExpect(status().isForbidden());
+        postAs(customer.token(), Map.of("amountKopecks", 1_000L, "tronAddress", TRON), "/api/earnings/payouts")
+                .andExpect(status().isForbidden());
+        getAs(null, "/api/earnings/operations").andExpect(status().is4xxClientError());
+        // Начисление вручную — только сервису и админам
+        postAs(newCreator().token(), null, "/api/tech/earnings/credit").andExpect(status().isForbidden());
+        postAs(newStaff(Role.ADMIN).token(), null, "/api/tech/earnings/credit").andExpect(status().isOk())
+                .andExpect(jsonPath("$.credited").isNumber());
+    }
+}
