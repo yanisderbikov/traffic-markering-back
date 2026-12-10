@@ -104,7 +104,7 @@ class PlacementFlowBusinessTest extends CreatorFlowSupport {
         assertThat(queueIds(admin)).contains(id.toString());
         moderate(admin, id, "APPROVED", null).andExpect(status().isOk())
                 .andExpect(jsonPath("$.status").value("APPROVED"));
-        // Под бюджет занята полная ставка: (100 + 50 + 30) ₽ × 20 тыс. = 3 600 ₽
+        // Под бюджет занята полная ставка: (100 + 50 + 30) $ × 20 тыс. = 3 600 $
         assertThat(accrued(id)).isEqualTo(360_000L);
         // Надбавки ещё ждут решения — работа остаётся в очереди модерации
         assertThat(queueIds(admin)).contains(id.toString());
@@ -119,7 +119,7 @@ class PlacementFlowBusinessTest extends CreatorFlowSupport {
                 "/api/applications/{id}/placements/promo/decision", id)
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.placement.promo.state").value("REJECTED"));
-        // Отказ по промокоду освобождает его долю бюджета: (100 + 50) × 20 = 3 000 ₽
+        // Отказ по промокоду освобождает его долю бюджета: (100 + 50) × 20 = 3 000 $
         assertThat(accrued(id)).isEqualTo(300_000L);
         assertThat(longColumn("select count(*) from task where type = 'NOTIFICATION' and payload like ? "
                 + "and payload like ?", "%" + creator.email() + "%", "%Надбавка не подтверждена%")).isEqualTo(1L);
@@ -193,7 +193,7 @@ class PlacementFlowBusinessTest extends CreatorFlowSupport {
         postAs(creator.token(), body, "/api/applications/{id}/submit", id).andExpect(status().isOk())
                 .andExpect(jsonPath("$.placement.billingViews").value(9_900));
 
-        // Заказчик одобряет ролик: 9 900 × 130 ₽ = 1 287 ₽, но потолок за ролик — 500 ₽
+        // Заказчик одобряет ролик: 9 900 × 130 $ = 1 287 $, но потолок за ролик — 500 $
         decide(customer, id, "APPROVED", null).andExpect(status().isOk());
         assertThat(accrued(id)).isEqualTo(50_000L);
 
@@ -272,7 +272,7 @@ class PlacementFlowBusinessTest extends CreatorFlowSupport {
         postAs(creator.token(), submitBody(latestSnapshotId(id), false, false), "/api/applications/{id}/submit", id)
                 .andExpect(status().isConflict());
         decide(customer, id, "APPROVED", null).andExpect(status().isOk());
-        // 3 000 просмотров по ставке тематики 200 ₽
+        // 3 000 просмотров по ставке тематики 200 $
         assertThat(accrued(id)).isEqualTo(60_000L);
 
         // Обычному объявлению надбавки и расчёты не нужны

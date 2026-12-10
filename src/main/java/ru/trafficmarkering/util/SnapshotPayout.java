@@ -4,9 +4,9 @@ import ru.trafficmarkering.model.application.RateParts;
 
 /**
  * Расчёт работы «ссылка и промокод» по снимку просмотров при подаче.
- * Просмотры округляются вниз до сотен (как в TopGift), деньги — вниз до копейки, как у обычного
+ * Просмотры округляются вниз до сотен (как в TopGift), деньги — вниз до цента, как у обычного
  * начисления в {@link PayoutCalculator}. Суммы надбавок считаются нарастающим итогом, поэтому база
- * и надбавки в сумме всегда дают ровно общую сумму, без потерянной или лишней копейки.
+ * и надбавки в сумме всегда дают ровно общую сумму, без потерянного или лишнего цента.
  */
 public final class SnapshotPayout {
 
@@ -48,7 +48,7 @@ public final class SnapshotPayout {
         return new Breakdown(base, withLinkTotal - base, total - withLinkTotal, total);
     }
 
-    /** Суммы в копейках; gross = base + link + promo, до потолка на ролик и остатка бюджета. */
+    /** Суммы в центах; gross = base + link + promo, до потолка на ролик и остатка бюджета. */
     public record Breakdown(long base, long link, long promo, long gross) {
     }
 }

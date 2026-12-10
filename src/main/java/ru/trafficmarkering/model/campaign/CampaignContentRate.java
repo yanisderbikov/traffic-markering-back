@@ -30,7 +30,7 @@ public class CampaignContentRate {
     @Column(name = "name", nullable = false, length = MAX_NAME_LENGTH)
     private String name;
 
-    /** Ставка за 1000 просмотров, в копейках */
+    /** Ставка за 1000 просмотров, в центах */
     @Column(name = "rate_per_thousand_kopecks", nullable = false)
     private Long ratePerThousandKopecks;
 

@@ -31,7 +31,7 @@ class WalletTopUpBusinessTest extends CustomerMoneySupport {
         assertThat(wallet.get("userId").asLong()).isEqualTo(customerId);
         assertThat(wallet.get("topUpTronAddress").asText()).isEqualTo("TTestTronAddressForBusinessTests12");
 
-        // Заявка на 1000 ₽: комиссия 10% сверху, курс USDT фиксирован тестовой конфигурацией
+        // Заявка на 1000 $: комиссия 10% сверху, USDT по номиналу 1:1
         JsonNode created = postAs(customer, Map.of("amountKopecks", 100_000L), "/api/wallet/top-ups")
                 .andExpect(status().isCreated())
                 .json();
@@ -42,7 +42,7 @@ class WalletTopUpBusinessTest extends CustomerMoneySupport {
         assertThat(created.at("/transaction/source/kind").asText()).isEqualTo("EXTERNAL");
         assertThat(created.at("/transaction/destination/kind").asText()).isEqualTo("CUSTOMER_WALLET");
         assertThat(created.at("/transfer/tronAddress").asText()).isEqualTo("TTestTronAddressForBusinessTests12");
-        assertThat(created.at("/transfer/usdtRate").decimalValue()).isEqualByComparingTo("100");
+        assertThat(created.at("/transfer/usdtRate").decimalValue()).isEqualByComparingTo("1");
         assertThat(created.at("/transfer/commissionKopecks").asLong()).isEqualTo(10_000L);
         assertThat(created.at("/transfer/transferKopecks").asLong()).isEqualTo(110_000L);
         assertThat(created.at("/transfer/expiresAt").isNull()).isFalse();
@@ -207,7 +207,7 @@ class WalletTopUpBusinessTest extends CustomerMoneySupport {
         assertThat(transferService.fixMissingUsdtRates()).isPositive();
 
         JsonNode detail = getAs(customer, "/api/wallet/operations/{id}", publicId).andExpect(status().isOk()).json();
-        assertThat(detail.at("/transfer/usdtRate").decimalValue()).isEqualByComparingTo("100");
+        assertThat(detail.at("/transfer/usdtRate").decimalValue()).isEqualByComparingTo("1");
     }
 
     private String requestTopUp(String customer, long amountKopecks) {

@@ -70,11 +70,11 @@ public class Campaign {
     @Column(name = "photo_key", length = 512)
     private String photoKey;
 
-    /** Ставка за 1000 просмотров, в копейках */
+    /** Ставка за 1000 просмотров, в центах */
     @Column(name = "rate_per_thousand_kopecks")
     private Long ratePerThousandKopecks;
 
-    /** Выделенный бюджет, в копейках */
+    /** Выделенный бюджет, в центах */
     @Column(name = "budget_kopecks")
     private Long budgetKopecks;
 
@@ -96,7 +96,7 @@ public class Campaign {
     @Column(name = "ends_at")
     private Instant endsAt;
 
-    /** Уже начислено креаторам, в копейках */
+    /** Уже начислено креаторам, в центах */
     @Builder.Default
     @Column(name = "spent_kopecks", nullable = false)
     private Long spentKopecks = 0L;
@@ -134,11 +134,11 @@ public class Campaign {
     @Column(name = "promo_benefit", columnDefinition = "TEXT")
     private String promoBenefit;
 
-    /** Надбавка к базовой ставке за ссылку в профиле, в копейках за 1000 просмотров */
+    /** Надбавка к базовой ставке за ссылку в профиле, в центах за 1000 просмотров */
     @Column(name = "link_bonus_per_thousand_kopecks")
     private Long linkBonusPerThousandKopecks;
 
-    /** Надбавка к базовой ставке за промокод в закреплённом комментарии, в копейках за 1000 просмотров */
+    /** Надбавка к базовой ставке за промокод в закреплённом комментарии, в центах за 1000 просмотров */
     @Column(name = "promo_bonus_per_thousand_kopecks")
     private Long promoBonusPerThousandKopecks;
 
@@ -146,7 +146,7 @@ public class Campaign {
     @Column(name = "placement_retention_days")
     private Integer placementRetentionDays;
 
-    /** Потолок вознаграждения за один ролик, в копейках; null — без потолка */
+    /** Потолок вознаграждения за один ролик, в центах; null — без потолка */
     @Column(name = "max_reward_per_video_kopecks")
     private Long maxRewardPerVideoKopecks;
 

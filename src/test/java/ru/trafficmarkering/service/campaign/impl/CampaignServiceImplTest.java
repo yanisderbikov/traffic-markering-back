@@ -206,21 +206,21 @@ class CampaignServiceImplTest {
 
     @Test
     void launchRefusesBudgetBelowConfiguredMinimum() {
-        campaignProperties.setMinBudgetRub(20_000);
+        campaignProperties.setMinBudgetUsd(20_000);
         Campaign draft = filledDraft(19_999_00L);
 
         assertThatThrownBy(() -> service.updateStatus(draft.getId(),
                 CampaignStatusUpdateRequestDTO.builder().status(CampaignStatus.ACTIVE).build()))
                 .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
                     assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-                    assertThat(e.getReason()).isEqualTo("Минимальный бюджет объявления — 20\u00A0000\u00A0₽");
+                    assertThat(e.getReason()).isEqualTo("Минимальный бюджет объявления — 20\u00A0000\u00A0$");
                 });
         verify(saverCampaign, never()).save(any());
     }
 
     @Test
     void launchAcceptsBudgetEqualToConfiguredMinimum() {
-        campaignProperties.setMinBudgetRub(20_000);
+        campaignProperties.setMinBudgetUsd(20_000);
         Campaign draft = filledDraft(20_000_00L);
 
         CampaignDTO launched = service.updateStatus(draft.getId(),
@@ -237,7 +237,7 @@ class CampaignServiceImplTest {
                 CampaignStatusUpdateRequestDTO.builder().status(CampaignStatus.ACTIVE).build()))
                 .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
                     assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-                    assertThat(e.getReason()).isEqualTo("Порог вывода — не больше 10% бюджета: до 2\u00A0000\u00A0₽");
+                    assertThat(e.getReason()).isEqualTo("Порог вывода — не больше 10% бюджета: до 2\u00A0000\u00A0$");
                 });
         verify(saverCampaign, never()).save(any());
     }
@@ -270,7 +270,7 @@ class CampaignServiceImplTest {
                 .build()))
                 .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
                     assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-                    assertThat(e.getReason()).isEqualTo("Порог вывода — не больше 10% бюджета: до 1\u00A0500\u00A0₽");
+                    assertThat(e.getReason()).isEqualTo("Порог вывода — не больше 10% бюджета: до 1\u00A0500\u00A0$");
                 });
         verify(saverCampaign, never()).save(any());
     }
@@ -291,7 +291,7 @@ class CampaignServiceImplTest {
 
     @Test
     void launchWithZeroBudgetPausesInsteadOfRefusing() {
-        campaignProperties.setMinBudgetRub(20_000);
+        campaignProperties.setMinBudgetUsd(20_000);
         Campaign draft = filledDraft(0L);
 
         CampaignDTO launched = service.updateStatus(draft.getId(),
@@ -348,7 +348,7 @@ class CampaignServiceImplTest {
 
     @Test
     void pausedForLackOfBudgetStillRefusesBudgetBelowMinimum() {
-        campaignProperties.setMinBudgetRub(20_000);
+        campaignProperties.setMinBudgetUsd(20_000);
         Campaign waiting = filledDraft(0L);
         waiting.setStatus(CampaignStatus.PAUSED);
 

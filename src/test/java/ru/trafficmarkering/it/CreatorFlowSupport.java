@@ -23,13 +23,13 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
  */
 abstract class CreatorFlowSupport extends BusinessTest {
 
-    /** Бюджет объявления по умолчанию: 10 000 ₽ — минимальный */
+    /** Бюджет объявления по умолчанию: 10 000 $ */
     static final long BUDGET = 1_000_000L;
     /** Сколько супер-админ кладёт заказчику: хватает на несколько объявлений */
     static final long FUNDS = 10_000_000L;
-    /** Ставка по умолчанию: 100 ₽ за 1000 просмотров */
+    /** Ставка по умолчанию: 100 $ за 1000 просмотров */
     static final long RATE = 10_000L;
-    /** Порог вывода по умолчанию: 10 ₽ */
+    /** Порог вывода по умолчанию: 10 $ */
     static final long MIN_PAYOUT = 1_000L;
 
     static final String TRON = "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE";
@@ -96,7 +96,7 @@ abstract class CreatorFlowSupport extends BusinessTest {
         return launchCampaign(customer, Map.of());
     }
 
-    /** «Ссылка и промокод»: база 100 ₽, +50 ₽ за ссылку, +30 ₽ за промокод за 1000 просмотров */
+    /** «Ссылка и промокод»: база 100 $, +50 $ за ссылку, +30 $ за промокод за 1000 просмотров */
     UUID launchSnapshotCampaign(Actor customer, Map<String, Object> overrides) {
         Map<String, Object> body = new HashMap<>();
         body.put("paymentModel", "SNAPSHOT");

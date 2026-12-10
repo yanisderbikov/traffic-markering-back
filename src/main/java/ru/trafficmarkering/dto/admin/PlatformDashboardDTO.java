@@ -7,7 +7,7 @@ import java.time.Instant;
 
 /**
  * Дашборд супер-админа. Каждая метрика — значение за всё время и прирост за последние periodDays дней.
- * Суммы в копейках.
+ * Суммы в центах (USD).
  */
 public record PlatformDashboardDTO(
         int periodDays,

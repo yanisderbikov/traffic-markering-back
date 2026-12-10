@@ -118,7 +118,7 @@ class EarningsBusinessTest extends CreatorFlowSupport {
     @Test
     void campaignThresholdAndMinimumViewsHoldMoney() {
         Actor customer = fundedCustomer(FUNDS);
-        // Порог вывода по объявлению — 500 ₽
+        // Порог вывода по объявлению — 500 $
         UUID campaignId = launchCampaign(customer, Map.of("minPayoutKopecks", 50_000L));
         Actor creator = newCreator();
         UUID applicationId = submittedApplication(creator, campaignId);
@@ -126,11 +126,11 @@ class EarningsBusinessTest extends CreatorFlowSupport {
         postViews(applicationId, 2_000L, null).andExpect(status().isOk());
         ageSnapshots(applicationId, Duration.ofDays(8));
 
-        // 200 ₽ меньше порога — ждут
+        // 200 $ меньше порога — ждут
         postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
         assertThat(getAs(creator.token(), "/api/earnings").json().get("balanceKopecks").asLong()).isZero();
 
-        // Начислено 600 ₽ — порог пройден, но созрели только 200 ₽ недельной давности
+        // Начислено 600 $ — порог пройден, но созрели только 200 $ недельной давности
         postViews(applicationId, 6_000L, null).andExpect(status().isOk());
         postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
         JsonNode wallet = getAs(creator.token(), "/api/earnings").json();

@@ -25,8 +25,8 @@ import java.util.List;
 @RequiredArgsConstructor
 class CampaignBenchmarkServiceImpl implements CampaignBenchmarkService {
 
-    static final long DEFAULT_MEDIAN_RATE_PER_THOUSAND_KOPECKS = 150_00L;
-    static final long DEFAULT_MEDIAN_BUDGET_KOPECKS = 100_000_00L;
+    static final long DEFAULT_MEDIAN_RATE_PER_THOUSAND_KOPECKS = 1_75L;
+    static final long DEFAULT_MEDIAN_BUDGET_KOPECKS = 1_000_00L;
 
     /**
      * Меньше трёх соседей — не сегмент: медиана одного-двух объявлений ничего не говорит

@@ -52,7 +52,7 @@ class ApplicationFlowBusinessTest extends CreatorFlowSupport {
         assertThat(getAs(customer.token(), "/api/campaigns/{id}/applications", campaignId)
                 .andExpect(status().isOk()).json().get(0).get("moderatedByName").isNull()).isTrue();
 
-        // 12 000 просмотров × 100 ₽ за тысячу = 1 200 ₽
+        // 12 000 просмотров × 100 $ за тысячу = 1 200 $
         JsonNode approved = myApplication(creator, applicationId);
         assertThat(approved.get("status").asText()).isEqualTo("APPROVED");
         assertThat(approved.get("accruedKopecks").asLong()).isEqualTo(120_000L);
@@ -82,10 +82,10 @@ class ApplicationFlowBusinessTest extends CreatorFlowSupport {
         UUID applicationId = submittedApplication(creator, campaignId);
         decide(customer, applicationId, "APPROVED", null).andExpect(status().isOk());
 
-        // 5 000 × 300 ₽ за тысячу = 1 500 ₽
+        // 5 000 × 300 $ за тысячу = 1 500 $
         postViews(applicationId, 5_000L, Map.of("RU", 3_000L, "us", 1_000L)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.accruedKopecks").value(150_000));
-        // Новичку оплачивается не больше 50 000 просмотров (15 000 ₽), а бюджет всего 10 000 ₽ — упираемся в бюджет
+        // Новичку оплачивается не больше 50 000 просмотров (15 000 $), а бюджет всего 10 000 $ — упираемся в бюджет
         postViews(applicationId, 1_000_000L, null).andExpect(status().isOk())
                 .andExpect(jsonPath("$.accruedKopecks").value(1_000_000));
         assertThat(longColumn("select spent_kopecks from campaign where id = ?", campaignId)).isEqualTo(1_000_000L);

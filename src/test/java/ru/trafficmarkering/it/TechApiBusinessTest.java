@@ -33,7 +33,7 @@ class TechApiBusinessTest extends CreatorFlowSupport {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.views").value(5_000))
                 .andExpect(jsonPath("$.viewsGeographyKnown").value(true))
-                // Оплачиваются только просмотры из СНГ: 2 500 × 100 ₽ за тысячу
+                // Оплачиваются только просмотры из СНГ: 2 500 × 100 $ за тысячу
                 .andExpect(jsonPath("$.accruedKopecks").value(25_000));
 
         assertThat(longColumn("select count(*) from application_view_snapshot where application_id = ?", applicationId))

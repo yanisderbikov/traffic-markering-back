@@ -18,8 +18,8 @@ abstract class CustomerMoneySupport extends BusinessTest {
     /** Адрес TRON из примера в документации: проходит проверку формата */
     static final String TRON = "TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE";
 
-    /** Минимальный бюджет объявления по умолчанию — 10 000 ₽ */
-    static final long MIN_BUDGET = 10_000_00L;
+    /** Минимальный бюджет объявления по умолчанию — 100 $ */
+    static final long MIN_BUDGET = 100_00L;
 
     static final String PHOTO_KEY = "campaign-photos/it/cover.jpg";
 
@@ -62,7 +62,7 @@ abstract class CustomerMoneySupport extends BusinessTest {
         body.put("topic", "GAMES_CS_DOTA");
         body.put("ratePerThousandKopecks", 150_00L);
         body.put("budgetKopecks", budgetKopecks);
-        body.put("minPayoutKopecks", 1_000_00L);
+        body.put("minPayoutKopecks", MIN_BUDGET / 10);
         body.put("platforms", List.of("TIKTOK", "YOUTUBE_SHORTS"));
         return body;
     }

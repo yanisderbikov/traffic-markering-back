@@ -50,7 +50,7 @@ class PartnerBusinessTest extends CustomerMoneySupport {
                 .andExpect(jsonPath("$.activeCount").value(0))
                 .andExpect(jsonPath("$.referrals[0].name").value("Приглашённый"));
 
-        // Пополнение на 1000 ₽: комиссия 100 ₽, партнёру — 10 ₽
+        // Пополнение на 1000 $: комиссия 100 $, партнёру — 10 $
         String topUp = postAs(invited, Map.of("amountKopecks", 100_000L), "/api/wallet/top-ups")
                 .andExpect(status().isCreated())
                 .json().at("/transaction/publicId").asText();
@@ -65,7 +65,7 @@ class PartnerBusinessTest extends CustomerMoneySupport {
                 .andExpect(status().isOk());
         assertThat(balance(partner)).isEqualTo(1_000L);
 
-        // Вывод 500 ₽, подтверждённый приглашённым: комиссия 50 ₽, партнёру — 5 ₽
+        // Вывод 500 $, подтверждённый приглашённым: комиссия 50 $, партнёру — 5 $
         String withdrawal = postAs(finance, Map.of("amountKopecks", 50_000L, "txId", "tx-partner",
                         "proofKeys", List.of(PROOF_KEY), "tronAddress", TRON),
                 "/api/finance/customers/{id}/withdrawal", meId(invited))

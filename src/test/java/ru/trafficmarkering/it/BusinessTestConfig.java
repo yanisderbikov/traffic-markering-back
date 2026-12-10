@@ -3,33 +3,21 @@ package ru.trafficmarkering.it;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
-import ru.trafficmarkering.dto.rate.UsdtRateDTO;
 import ru.trafficmarkering.service.email.EmailService;
-import ru.trafficmarkering.service.rate.UsdtRateService;
 
-import java.math.BigDecimal;
-import java.time.Instant;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Подмены внешних сервисов для бизнес-тестов: почта не уходит, курс USDT фиксированный */
+/** Подмены внешних сервисов для бизнес-тестов: почта не уходит */
 @TestConfiguration
 public class BusinessTestConfig {
-
-    public static final BigDecimal USDT_RATE = new BigDecimal("100.00");
 
     @Bean
     @Primary
     public RecordingEmailService recordingEmailService() {
         return new RecordingEmailService();
-    }
-
-    @Bean
-    @Primary
-    public UsdtRateService fixedUsdtRateService() {
-        return () -> new UsdtRateDTO(USDT_RATE, USDT_RATE, Instant.now().toString(), "IT");
     }
 
     /** Запоминает последнее письмо на каждый адрес, чтобы тест прочитал код входа */

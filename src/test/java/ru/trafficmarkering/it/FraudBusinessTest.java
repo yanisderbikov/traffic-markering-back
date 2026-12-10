@@ -72,7 +72,7 @@ class FraudBusinessTest extends CreatorFlowSupport {
                 .andExpect(jsonPath("$.application.fraudScore").value(40));
         assertThat(queue(admin, null)).doesNotContain(applicationId.toString());
 
-        // Начисляем по меньшему из созревшего и текущего замера: 5 000 просмотров = 500 ₽
+        // Начисляем по меньшему из созревшего и текущего замера: 5 000 просмотров = 500 $
         postAs(SERVICE_TOKEN, null, "/api/tech/earnings/credit").andExpect(status().isOk());
         assertThat(getAs(creator.token(), "/api/earnings").json().get("balanceKopecks").asLong()).isEqualTo(50_000L);
     }

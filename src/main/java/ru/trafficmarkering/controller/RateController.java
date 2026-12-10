@@ -17,13 +17,13 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/public/rates")
 @RequiredArgsConstructor
-@Tag(name = "Rates", description = "Курсы валют для пересчёта рублёвых сумм в USDT")
+@Tag(name = "Rates", description = "Курс пересчёта долларовых сумм в USDT")
 public class RateController {
 
     private final UsdtRateService usdtRateService;
 
-    @Operation(summary = "Курс USDT/RUB",
-            description = "Берётся с биржи Rapira и кешируется на минуту; если биржа недоступна — отдаётся последний полученный курс, без него 502")
+    @Operation(summary = "Курс USDT/USD",
+            description = "Суммы платформы в долларах, USDT считается по номиналу: курс всегда 1")
     @GetMapping("/usdt")
     public ResponseEntity<UsdtRateDTO> usdt() {
         return ResponseEntity.ok(usdtRateService.current());

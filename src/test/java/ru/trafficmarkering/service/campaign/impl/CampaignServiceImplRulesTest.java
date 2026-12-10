@@ -253,9 +253,9 @@ class CampaignServiceImplRulesTest {
         campaign.setSpentKopecks(3_000_00L);
 
         assertRejected(() -> service.update(campaign.getId(), draft().budgetKopecks(2_999_99L).build()),
-                HttpStatus.BAD_REQUEST, "Бюджет нельзя опустить ниже уже начисленного креаторам: 3 000 ₽");
+                HttpStatus.BAD_REQUEST, "Бюджет нельзя опустить ниже уже начисленного креаторам: 3 000 $");
         assertRejected(() -> service.update(campaign.getId(), draft().budgetKopecks(null).build()),
-                HttpStatus.BAD_REQUEST, "Бюджет нельзя опустить ниже уже начисленного креаторам: 3 000 ₽");
+                HttpStatus.BAD_REQUEST, "Бюджет нельзя опустить ниже уже начисленного креаторам: 3 000 $");
     }
 
     @Test

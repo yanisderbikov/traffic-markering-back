@@ -38,7 +38,7 @@ public class WalletController {
     private final TransferService transferService;
 
     @Operation(summary = "Мой кошелёк",
-            description = "Свободный остаток, сумма бюджетов объявлений и сколько уже начислено креаторам; суммы в копейках",
+            description = "Свободный остаток, сумма бюджетов объявлений и сколько уже начислено креаторам; суммы в центах",
             security = @SecurityRequirement(name = "Bearer"))
     @GetMapping
     public ResponseEntity<WalletDTO> myWallet() {
@@ -71,7 +71,7 @@ public class WalletController {
     }
 
     @Operation(summary = "Заявка на пополнение",
-            description = "Заказчик сам заводит пополнение на сумму в копейках и получает адрес TRON платформы, "
+            description = "Заказчик сам заводит пополнение на сумму в центах и получает адрес TRON платформы, "
                     + "куда перевести USDT. Баланс не меняется, пока финансист не подтвердит поступление. "
                     + "503 — адрес для пополнения не настроен",
             security = @SecurityRequirement(name = "Bearer"))

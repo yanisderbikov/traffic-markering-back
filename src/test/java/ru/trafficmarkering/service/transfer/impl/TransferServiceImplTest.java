@@ -88,7 +88,7 @@ class TransferServiceImplTest {
         when(currentUserService.require(Role.FINANCE_MANAGER)).thenReturn(finance);
         when(currentUserService.require(Role.CUSTOMER)).thenReturn(customer);
         when(walletService.topUpTronAddress()).thenReturn(PLATFORM_TRON);
-        when(usdtRateService.current()).thenReturn(rate("86.76"));
+        when(usdtRateService.current()).thenReturn(rate("1"));
         when(walletService.requireCustomer(3L)).thenReturn(customer);
         when(saverWallet.save(any(Wallet.class))).thenAnswer(inv -> inv.getArgument(0));
         when(saverWalletTransaction.save(any(WalletTransaction.class))).thenAnswer(inv -> {
@@ -114,7 +114,7 @@ class TransferServiceImplTest {
     }
 
     private UsdtRateDTO rate(String askPrice) {
-        return new UsdtRateDTO(new BigDecimal(askPrice), new BigDecimal(askPrice), Instant.now().toString(), "Rapira");
+        return new UsdtRateDTO(new BigDecimal(askPrice), new BigDecimal(askPrice), Instant.now().toString(), "fixed");
     }
 
     private WalletTransaction topUp(WalletTransactionStatus status) {
@@ -143,7 +143,7 @@ class TransferServiceImplTest {
         assertThat(detail.transfer().tronAddress()).isEqualTo(PLATFORM_TRON);
         assertThat(detail.transfer().proofs()).isEmpty();
         assertThat(detail.transfer().sentAt()).isNull();
-        assertThat(detail.transfer().usdtRate()).isEqualByComparingTo("86.76");
+        assertThat(detail.transfer().usdtRate()).isEqualByComparingTo("1");
         assertThat(detail.transfer().commissionKopecks()).isEqualTo(250_00L);
         assertThat(detail.transfer().transferKopecks()).isEqualTo(2_750_00L);
         assertThat(Instant.parse(detail.transfer().expiresAt()))
@@ -205,7 +205,7 @@ class TransferServiceImplTest {
         OperationDetailDTO paid = service.markTopUpPaid(transaction.getPublicId(),
                 TopUpPaidRequestDTO.builder().proofKeys(PROOFS).build());
 
-        assertThat(paid.transfer().usdtRate()).isEqualByComparingTo("86.76");
+        assertThat(paid.transfer().usdtRate()).isEqualByComparingTo("1");
     }
 
     @Test
@@ -213,7 +213,7 @@ class TransferServiceImplTest {
         when(getterTransfer.getWithoutUsdtRate(any())).thenReturn(List.of(payout));
 
         assertThat(service.fixMissingUsdtRates()).isEqualTo(1);
-        assertThat(payout.getUsdtRate()).isEqualByComparingTo("86.76");
+        assertThat(payout.getUsdtRate()).isEqualByComparingTo("1");
         verify(saverTransfer).save(payout);
     }
 
@@ -357,7 +357,7 @@ class TransferServiceImplTest {
         assertThat(detail.transaction().status()).isEqualTo("SENT");
         assertThat(detail.transaction().destination().label()).isEqualTo("TRON · " + TRON);
         assertThat(detail.transfer().tronAddress()).isEqualTo(TRON);
-        assertThat(detail.transfer().usdtRate()).isEqualByComparingTo("86.76");
+        assertThat(detail.transfer().usdtRate()).isEqualByComparingTo("1");
         assertThat(detail.transfer().expiresAt()).isNotNull();
         assertThat(detail.transfer().commissionKopecks()).isEqualTo(40_00L);
         assertThat(detail.transfer().transferKopecks()).isEqualTo(360_00L);

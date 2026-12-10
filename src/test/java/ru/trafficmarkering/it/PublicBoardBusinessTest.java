@@ -126,7 +126,7 @@ class PublicBoardBusinessTest extends CustomerMoneySupport {
         JsonNode dictionary = find(found, "code", topic);
         assertThat(dictionary.get("ratedCampaigns").asLong()).isEqualTo(4);
         assertThat(dictionary.get("averageRatePerThousandKopecks").asLong()).isEqualTo(212_50L);
-        assertThat(dictionary.get("recommendedRatePerThousandKopecks").asLong()).isEqualTo(223_00L);
+        assertThat(dictionary.get("recommendedRatePerThousandKopecks").asLong()).isEqualTo(223_13L);
         assertThat(balance(customer)).isZero();
     }
 
@@ -162,8 +162,8 @@ class PublicBoardBusinessTest extends CustomerMoneySupport {
 
         getAs(null, "/api/public/rates/usdt")
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.askPrice").value(100.00))
-                .andExpect(jsonPath("$.source").value("IT"));
+                .andExpect(jsonPath("$.askPrice").value(1.0))
+                .andExpect(jsonPath("$.source").value("fixed"));
     }
 
     private String segmentCampaign(String customer, String topic, long rate, long budget) {

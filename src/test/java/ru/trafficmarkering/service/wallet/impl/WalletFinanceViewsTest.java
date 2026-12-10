@@ -218,7 +218,7 @@ class WalletFinanceViewsTest {
         WalletTransaction spent = topUp(wallet, "TOPUP004", WalletTransactionStatus.DONE);
         assertThatThrownBy(() -> ledger.restore(spent, WalletTransactionStatus.CANCELLED))
                 .isInstanceOfSatisfying(ResponseStatusException.class, e -> assertThat(e.getReason())
-                        .isEqualTo("Нельзя отменить: деньги уже распределены, свободно 150 ₽, а вернуть нужно 200 ₽"));
+                        .isEqualTo("Нельзя отменить: деньги уже распределены, свободно 150 $, а вернуть нужно 200 $"));
         assertThat(wallet.balance()).isEqualTo(150_00L);
 
         WalletTransaction orphan = topUp(otherWallet, "TOPUP005", WalletTransactionStatus.DONE);

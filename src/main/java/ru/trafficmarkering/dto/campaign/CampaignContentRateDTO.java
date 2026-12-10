@@ -16,7 +16,7 @@ public record CampaignContentRateDTO(
 
         @NotNull(message = "Укажите ставку для тематики")
         @Positive(message = "Ставка тематики должна быть больше нуля")
-        @Schema(description = "Ставка за 1000 просмотров, в копейках", example = "11500")
+        @Schema(description = "Ставка за 1000 просмотров, в центах", example = "11500")
         Long ratePerThousandKopecks,
 
         @Size(max = 32, message = "Код тематики не длиннее 32 символов")
