@@ -18,6 +18,9 @@ import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.application.ApplicationStatus;
 import ru.trafficmarkering.model.application.ApplicationViewSnapshot;
 import ru.trafficmarkering.model.application.CountryViewsConverter;
+import ru.trafficmarkering.model.application.PlacementCheck;
+import ru.trafficmarkering.model.application.PlacementKind;
+import ru.trafficmarkering.model.application.PlacementState;
 import ru.trafficmarkering.model.application.ViewSource;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.moderation.Moderator;
@@ -38,7 +41,9 @@ import ru.trafficmarkering.service.fraud.FraudCheckService;
 import ru.trafficmarkering.service.views.ViewsSyncService;
 import ru.trafficmarkering.util.PublicIdGenerator;
 
+import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
@@ -84,6 +89,7 @@ class ApplicationServiceImpl implements ApplicationService {
     private final ApplicationNotifications notifications;
     private final PlacementDtos placementDtos;
     private final ViewsSyncService viewsSyncService;
+    private final DescriptionLinkChecker descriptionLinkChecker;
 
     @Override
     @Transactional
@@ -105,6 +111,7 @@ class ApplicationServiceImpl implements ApplicationService {
         if (rawVideoUrl != null && campaign.paysBySnapshot()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, SNAPSHOT_FLOW_HINT);
         }
+        String commentLinkUrl = Placements.proofUrl(request.getCommentLinkUrl());
         if (rawVideoUrl == null) {
             Optional<Application> inProgress = getterApplication.getInProgress(campaign.getId(), creator.getId());
             if (inProgress.isPresent()) {
@@ -127,14 +134,18 @@ class ApplicationServiceImpl implements ApplicationService {
             application.setPromoBonusKopecks(campaign.offersPromo() ? campaign.promoBonus() : 0L);
             Placements.choose(application, campaign, Boolean.TRUE.equals(request.getWithLink()),
                     Boolean.TRUE.equals(request.getWithPromo()));
+            Placements.freezeVideoLinkBonuses(application, campaign);
         }
         if (rawVideoUrl != null) {
             submitVideo(application, campaign, creator, rawVideoUrl, request.getContentTopic());
+            Placements.chooseVideoLinks(application, campaign, Boolean.TRUE.equals(request.getWithDescriptionLink()),
+                    Boolean.TRUE.equals(request.getWithCommentLink()));
         }
 
         Application saved = saverApplication.save(application);
         if (rawVideoUrl != null) {
             captureViews(saved);
+            submitVideoLinks(saved, campaign, commentLinkUrl);
             notifications.submitted(saved);
         }
         return toDto(saved);
@@ -157,8 +168,11 @@ class ApplicationServiceImpl implements ApplicationService {
         }
         requireAcceptingApplications(campaign);
         requireNotBlocked(creator);
+        String commentLinkUrl = Placements.proofUrl(request.getCommentLinkUrl());
 
         submitVideo(application, campaign, creator, request.getVideoUrl().trim(), request.getContentTopic());
+        Placements.chooseVideoLinks(application, campaign, Boolean.TRUE.equals(request.getWithDescriptionLink()),
+                Boolean.TRUE.equals(request.getWithCommentLink()));
         String comment = trimToNull(request.getComment());
         if (comment != null) {
             application.setComment(comment);
@@ -166,6 +180,7 @@ class ApplicationServiceImpl implements ApplicationService {
 
         saverApplication.save(application);
         captureViews(application);
+        submitVideoLinks(application, campaign, commentLinkUrl);
         notifications.submitted(application);
         return toDto(requireApplication(id));
     }
@@ -245,7 +260,8 @@ class ApplicationServiceImpl implements ApplicationService {
 
     @Override
     @Transactional
-    public void moderateByManager(UUID id, ApplicationStatusUpdateRequestDTO request, Moderator moderator) {
+    public void moderateByManager(UUID id, ApplicationStatusUpdateRequestDTO request, Moderator moderator,
+                                  Map<PlacementKind, Boolean> placements) {
         Application application = requireApplication(id);
         if (!MODERATION_DECISIONS.contains(request.getStatus())) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -256,8 +272,48 @@ class ApplicationServiceImpl implements ApplicationService {
                     "Отклик уже не ждёт модерации: " + application.getStatus().getDescription().toLowerCase());
         }
         application.setModeratedByModerator(moderator);
+        List<PlacementKind> rejected = request.getStatus() == ApplicationStatus.APPROVED
+                ? decidePlacementsByManager(application, placements) : List.of();
         decide(application, request, null);
+        rejected.forEach(kind -> notifications.placementRejected(application, kind));
     }
+
+    /**
+     * Менеджер посмотрел ролик и отметил, есть ли рекламная ссылка в описании и в комментарии. Решение по уже
+     * засчитанной или не выбранной надбавке не трогаем; найденную автопроверкой ссылку менеджер может отклонить.
+     *
+     * @return надбавки, по которым менеджер отказал: креатору о них отдельное уведомление
+     */
+    private List<PlacementKind> decidePlacementsByManager(Application application, Map<PlacementKind, Boolean> placements) {
+        if (placements == null || placements.isEmpty()) {
+            return List.of();
+        }
+        Instant now = Instant.now();
+        List<PlacementKind> rejected = new ArrayList<>();
+        for (Map.Entry<PlacementKind, Boolean> entry : placements.entrySet()) {
+            PlacementKind kind = entry.getKey();
+            PlacementState state = application.placement(kind).state();
+            if (entry.getValue() == null || !kind.videoLink() || !state.selected() || state == PlacementState.EARNED) {
+                continue;
+            }
+            // То же решение уже стоит (автопроверка нашла, заказчик отклонил на сайте) — не дублируем уведомление
+            if (entry.getValue() ? state == PlacementState.VERIFIED : state == PlacementState.REJECTED) {
+                continue;
+            }
+            if (entry.getValue()) {
+                Placements.decide(application, kind, PlacementState.VERIFIED, MANAGER_FOUND, null, now);
+            } else {
+                Placements.decide(application, kind, PlacementState.REJECTED,
+                        kind == PlacementKind.DESCRIPTION ? MANAGER_NO_DESCRIPTION : MANAGER_NO_COMMENT, null, now);
+                rejected.add(kind);
+            }
+        }
+        return rejected;
+    }
+
+    static final String MANAGER_FOUND = "Подтвердил менеджер модерации";
+    static final String MANAGER_NO_DESCRIPTION = "Менеджер модерации не нашёл рекламную ссылку в описании ролика";
+    static final String MANAGER_NO_COMMENT = "Менеджер модерации не нашёл рекламную ссылку в комментариях к ролику";
 
     private void decide(Application application, ApplicationStatusUpdateRequestDTO request, User moderator) {
         ApplicationStatus status = request.getStatus();
@@ -371,6 +427,23 @@ class ApplicationServiceImpl implements ApplicationService {
         ContentTopics.choose(application, campaign, contentTopic);
         videoChecks.attach(application, campaign, creator, rawVideoUrl);
         application.setStatus(ApplicationStatus.PENDING);
+    }
+
+    /**
+     * Ссылки под роликом, которые креатор отметил при подаче: ссылку в описании сразу проверяем по описанию
+     * ролика (кредит ScrapeCreators тратим, только если надбавка выбрана), у работы появляется срок размещения.
+     */
+    private void submitVideoLinks(Application application, Campaign campaign, String commentLinkUrl) {
+        boolean withDescription = application.description().state().selected();
+        if (!withDescription && !application.comment().state().selected()) {
+            return;
+        }
+        PlacementCheck check = withDescription ? descriptionLinkChecker.check(application) : null;
+        Instant now = Instant.now();
+        Placements.submitVideoLinks(application, check, commentLinkUrl, now);
+        application.setSubmittedAt(now);
+        application.setPlacementRetainUntil(now.plus(Duration.ofDays(campaign.retentionDays())));
+        saverApplication.save(application);
     }
 
     /**

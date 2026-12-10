@@ -50,6 +50,10 @@ public record CampaignDTO(
         @Schema(description = "Надбавка за промокод в закрепе, в копейках за 1000 просмотров") Long promoBonusPerThousandKopecks,
         @Schema(description = "Предлагает ли объявление надбавку за ссылку") boolean offersLink,
         @Schema(description = "Предлагает ли объявление надбавку за промокод") boolean offersPromo,
+        @Schema(description = "Надбавка за ссылку в описании ролика, в копейках за 1000 просмотров") Long descriptionBonusPerThousandKopecks,
+        @Schema(description = "Надбавка за ссылку в комментарии к ролику, в копейках за 1000 просмотров") Long commentBonusPerThousandKopecks,
+        @Schema(description = "Предлагает ли объявление надбавку за ссылку в описании ролика") boolean offersDescription,
+        @Schema(description = "Предлагает ли объявление надбавку за ссылку в комментарии") boolean offersComment,
         @Schema(description = "Сколько дней после подачи держать ссылку и закреп") Integer placementRetentionDays,
         @Schema(description = "Потолок вознаграждения за ролик, в копейках; null — без потолка") Long maxRewardPerVideoKopecks,
         Long customerId,
@@ -112,8 +116,12 @@ public record CampaignDTO(
                 campaign.getPromoBonusPerThousandKopecks(),
                 campaign.offersLink(),
                 campaign.offersPromo(),
+                campaign.getDescriptionBonusPerThousandKopecks(),
+                campaign.getCommentBonusPerThousandKopecks(),
+                campaign.offersDescription(),
+                campaign.offersComment(),
                 campaign.getPlacementRetentionDays() != null ? campaign.getPlacementRetentionDays()
-                        : (campaign.paysBySnapshot() ? campaign.retentionDays() : null),
+                        : (campaign.paysBySnapshot() || campaign.offersAnyPlacement() ? campaign.retentionDays() : null),
                 campaign.getMaxRewardPerVideoKopecks(),
                 customer != null ? customer.getId() : null,
                 customer != null ? customer.getName() : null,
@@ -124,14 +132,19 @@ public record CampaignDTO(
                 campaign.getUpdatedAt() != null ? campaign.getUpdatedAt().toString() : null);
     }
 
-    /** Для публичной страницы: ссылку и промокод креатор получает, когда берёт оффер в работу. */
+    /**
+     * Для публичной страницы: у «ссылки и промокода» ссылку и промокод креатор получает, когда берёт оффер в работу.
+     * Обычное объявление ссылку не прячет: её ставят в описание ролика ещё до подачи.
+     */
     public CampaignDTO withoutPromoMaterials() {
         return new CampaignDTO(id, publicId, title, description, photoUrl, photoKey, topic, topicDescription,
                 topicAverageRatePerThousandKopecks, ratePerThousandKopecks, contentRates, budgetKopecks, spentKopecks,
                 remainingKopecks, minPayoutKopecks, status, statusDescription, platforms, viewRegion,
                 viewRegionDescription, minVideoSeconds, minPaidViews, maxVideosPerCreator, startsAt, endsAt,
-                acceptingApplications, materials, paymentModel, paymentModelDescription, null, null, promoBenefit,
+                acceptingApplications, materials, paymentModel, paymentModelDescription,
+                "SNAPSHOT".equals(paymentModel) ? null : promoUrl, null, promoBenefit,
                 linkBonusPerThousandKopecks, promoBonusPerThousandKopecks, offersLink, offersPromo,
+                descriptionBonusPerThousandKopecks, commentBonusPerThousandKopecks, offersDescription, offersComment,
                 placementRetentionDays, maxRewardPerVideoKopecks, customerId, customerName, customerCompany,
                 applicationsCount, totalViews, createdAt, updatedAt);
     }

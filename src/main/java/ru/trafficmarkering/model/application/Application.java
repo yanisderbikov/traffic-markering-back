@@ -23,6 +23,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /**
  * Отклик креатора на объявление: одна площадка, один ролик.
@@ -218,6 +219,46 @@ public class Application {
     })
     private Placement promoPlacement = new Placement();
 
+    // ---- Ссылка под роликом: в описании и в комментарии (объявления обоих способов оплаты) ----
+
+    /** Надбавка за ссылку в описании ролика, в копейках за 1000 просмотров; фиксируется при взятии оффера или подаче */
+    @Column(name = "description_bonus_kopecks")
+    private Long descriptionBonusKopecks;
+
+    /** Надбавка за ссылку в комментарии к ролику, в копейках за 1000 просмотров */
+    @Column(name = "comment_bonus_kopecks")
+    private Long commentBonusKopecks;
+
+    @Builder.Default
+    @Embedded
+    @AttributeOverrides({
+            @AttributeOverride(name = "state", column = @Column(name = "description_state", nullable = false, length = 32)),
+            @AttributeOverride(name = "proofKey", column = @Column(name = "description_proof_key", length = 512)),
+            @AttributeOverride(name = "proofUrl", column = @Column(name = "description_proof_url", length = 1024)),
+            @AttributeOverride(name = "checkState", column = @Column(name = "description_check_state", length = 32)),
+            @AttributeOverride(name = "checkDetail", column = @Column(name = "description_check_detail", columnDefinition = "TEXT")),
+            @AttributeOverride(name = "checkedAt", column = @Column(name = "description_checked_at")),
+            @AttributeOverride(name = "note", column = @Column(name = "description_note", columnDefinition = "TEXT")),
+            @AttributeOverride(name = "decidedAt", column = @Column(name = "description_decided_at")),
+            @AttributeOverride(name = "decidedBy", column = @Column(name = "description_decided_by"))
+    })
+    private Placement descriptionPlacement = new Placement();
+
+    @Builder.Default
+    @Embedded
+    @AttributeOverrides({
+            @AttributeOverride(name = "state", column = @Column(name = "comment_link_state", nullable = false, length = 32)),
+            @AttributeOverride(name = "proofKey", column = @Column(name = "comment_link_proof_key", length = 512)),
+            @AttributeOverride(name = "proofUrl", column = @Column(name = "comment_link_proof_url", length = 1024)),
+            @AttributeOverride(name = "checkState", column = @Column(name = "comment_link_check_state", length = 32)),
+            @AttributeOverride(name = "checkDetail", column = @Column(name = "comment_link_check_detail", columnDefinition = "TEXT")),
+            @AttributeOverride(name = "checkedAt", column = @Column(name = "comment_link_checked_at")),
+            @AttributeOverride(name = "note", column = @Column(name = "comment_link_note", columnDefinition = "TEXT")),
+            @AttributeOverride(name = "decidedAt", column = @Column(name = "comment_link_decided_at")),
+            @AttributeOverride(name = "decidedBy", column = @Column(name = "comment_link_decided_by"))
+    })
+    private Placement commentPlacement = new Placement();
+
     @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private Instant createdAt;
@@ -283,8 +324,37 @@ public class Application {
         return promoPlacement;
     }
 
+    public Placement description() {
+        if (descriptionPlacement == null) {
+            descriptionPlacement = new Placement();
+        }
+        return descriptionPlacement;
+    }
+
+    public Placement comment() {
+        if (commentPlacement == null) {
+            commentPlacement = new Placement();
+        }
+        return commentPlacement;
+    }
+
     public Placement placement(PlacementKind kind) {
-        return kind == PlacementKind.LINK ? link() : promo();
+        return switch (kind) {
+            case LINK -> link();
+            case PROMO -> promo();
+            case DESCRIPTION -> description();
+            case COMMENT -> comment();
+        };
+    }
+
+    /** Креатор взял хоть одну надбавку: у работы есть срок размещения и проверка надбавок. */
+    public boolean hasSelectedPlacements() {
+        for (PlacementKind kind : PlacementKind.values()) {
+            if (placement(kind).state().selected()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Работа подана по снимку: просмотры и ставка зафиксированы, рост после подачи её не меняет. */
@@ -308,22 +378,49 @@ public class Application {
         return rate != null ? rate : 0L;
     }
 
-    /** Ставки отклика, зафиксированные при взятии оффера. */
+    /** Ставки отклика, зафиксированные при взятии оффера (надбавки за ссылку под роликом — не позже подачи). */
     public RateParts rateParts() {
         return new RateParts(
                 baseRateKopecks != null ? baseRateKopecks : 0L,
                 linkBonusKopecks != null ? linkBonusKopecks : 0L,
-                promoBonusKopecks != null ? promoBonusKopecks : 0L);
+                promoBonusKopecks != null ? promoBonusKopecks : 0L,
+                descriptionBonusKopecks != null ? descriptionBonusKopecks : 0L,
+                commentBonusKopecks != null ? commentBonusKopecks : 0L);
+    }
+
+    /** Сумма надбавок, чьё состояние подходит под условие, в копейках за 1000 просмотров. */
+    public long bonusRate(Predicate<PlacementState> counted) {
+        RateParts rates = rateParts();
+        long bonus = 0L;
+        for (PlacementKind kind : PlacementKind.values()) {
+            if (counted.test(placement(kind).state())) {
+                bonus += rates.bonus(kind);
+            }
+        }
+        return bonus;
+    }
+
+    /** Ставка выбранного креатором варианта: база и все выбранные надбавки. */
+    public long selectedRate() {
+        return rateFor(campaign) + bonusRate(PlacementState::selected);
     }
 
     /** Ставка, под которую занят бюджет: база и надбавки, по которым ещё нет отказа. */
     public long reservedRate() {
-        return rateParts().rate(link().state().reservesBudget(), promo().state().reservesBudget());
+        return reservedRateFor(campaign);
+    }
+
+    public long reservedRateFor(Campaign campaign) {
+        return rateFor(campaign) + bonusRate(PlacementState::reservesBudget);
     }
 
     /** Ставка, которая уже уходит в кошелёк: база и засчитанные надбавки. */
     public long creditableRate() {
-        return rateParts().rate(link().state().creditable(), promo().state().creditable());
+        return creditableRateFor(campaign);
+    }
+
+    public long creditableRateFor(Campaign campaign) {
+        return rateFor(campaign) + bonusRate(PlacementState::creditable);
     }
 
     public PayableViews payableViews(ViewRegion region) {

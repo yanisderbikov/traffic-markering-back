@@ -28,4 +28,16 @@ public class ApplicationVideoRequestDTO {
     @Schema(description = "Тематика ролика из contentRates объявления; обязательна, если заказчик задал ставки по тематикам",
             example = "CS и Dota 2")
     private String contentTopic;
+
+    @Schema(description = "Ссылка под роликом: креатор поставил рекламную ссылку объявления в описание ролика — "
+            + "надбавка за ссылку в описании")
+    private Boolean withDescriptionLink;
+
+    @Schema(description = "Ссылка под роликом: креатор оставил рекламную ссылку объявления в комментарии к ролику — "
+            + "надбавка за ссылку в комментарии")
+    private Boolean withCommentLink;
+
+    @Size(max = 1024, message = "Ссылка на комментарий не длиннее 1024 символов")
+    @Schema(description = "Ссылка на сам комментарий со ссылкой, если площадка её даёт: менеджеру проще найти")
+    private String commentLinkUrl;
 }

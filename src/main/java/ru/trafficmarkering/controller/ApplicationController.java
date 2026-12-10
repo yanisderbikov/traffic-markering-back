@@ -142,7 +142,8 @@ public class ApplicationController {
 
     @Operation(summary = "Исправить надбавку",
             description = "Новое доказательство по надбавке link или promo после отказа или вместо прежнего: надбавка снова "
-                    + "ждёт проверки, снимок просмотров и база не меняются",
+                    + "ждёт проверки, снимок просмотров и база не меняются. Для description и comment доказательство "
+                    + "необязательно: описание ролика перепроверяется автоматически, комментарий снова смотрит модератор",
             security = @SecurityRequirement(name = "Bearer"))
     @PutMapping("/{id}/placements/{kind}/proof")
     public ResponseEntity<ApplicationDTO> resubmitPlacementProof(@PathVariable("id") UUID id,
@@ -152,7 +153,8 @@ public class ApplicationController {
     }
 
     @Operation(summary = "Отказаться от надбавки",
-            description = "Креатор продолжает без надбавки link или promo по меньшей ставке; база и другая надбавка остаются",
+            description = "Креатор продолжает без надбавки link, promo, description или comment по меньшей ставке; "
+                    + "база и другие надбавки остаются",
             security = @SecurityRequirement(name = "Bearer"))
     @DeleteMapping("/{id}/placements/{kind}")
     public ResponseEntity<ApplicationDTO> declinePlacement(@PathVariable("id") UUID id,
@@ -162,7 +164,8 @@ public class ApplicationController {
 
     @Operation(summary = "Решение по надбавке",
             description = "Заказчик объявления или модератор подтверждает (VERIFIED) или отклоняет (REJECTED, с причиной) "
-                    + "надбавку link или promo. Отказ по надбавке не отклоняет ролик. Засчитанную надбавку не изменить",
+                    + "надбавку link, promo, description (ссылка в описании ролика) или comment (ссылка в комментарии). "
+                    + "Отказ по надбавке не отклоняет ролик. Засчитанную надбавку не изменить",
             security = @SecurityRequirement(name = "Bearer"))
     @PatchMapping("/{id}/placements/{kind}/decision")
     public ResponseEntity<ApplicationDTO> decidePlacement(@PathVariable("id") UUID id,

@@ -3,8 +3,12 @@ package ru.trafficmarkering.service.moderation;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.model.application.ApplicationStatus;
+import ru.trafficmarkering.model.application.PlacementCheck;
+import ru.trafficmarkering.model.application.PlacementKind;
+import ru.trafficmarkering.model.application.PlacementState;
 import ru.trafficmarkering.model.fraud.FraudStatus;
 import ru.trafficmarkering.model.moderation.Moderator;
+import ru.trafficmarkering.util.MoneyUtil;
 
 import java.time.Instant;
 import java.time.ZoneOffset;
@@ -95,6 +99,66 @@ class ModerationQueueRulesTest {
         String closed = ModerationCard.closed(text, ModerationCard.verdict(ApplicationStatus.REJECTED, "Нет <интеграции>"));
         assertFalse(closed.contains("Ответьте до"));
         assertTrue(closed.endsWith("❌ <b>Отклонено</b>: Нет &lt;интеграции&gt;"));
+    }
+
+    @Test
+    void cardShowsLinksTheCreatorMarked() {
+        ModerationCard.Data data = withLinks(
+                new ModerationCard.VideoLink(PlacementKind.DESCRIPTION, 20_00L, PlacementState.VERIFIED,
+                        PlacementCheck.FOUND, "Ссылка в описании ролика: example.com/app", null),
+                new ModerationCard.VideoLink(PlacementKind.COMMENT, 10_00L, PlacementState.PENDING, null, null,
+                        "https://www.tiktok.com/@user/video/1?comment=7"));
+
+        String text = ModerationCard.text(data, Instant.now(), ZoneOffset.UTC, true);
+
+        assertTrue(text.contains("<code>https://example.com/app</code>"));
+        assertTrue(text.contains("в описании ролика (+" + MoneyUtil.formatRubles(20_00L) + " за 1000) — ✅ автопроверка нашла"),
+                text);
+        assertTrue(text.contains("в комментарии (+" + MoneyUtil.formatRubles(10_00L) + " за 1000) — проверьте комментарии"),
+                text);
+        assertTrue(text.contains("?comment=7\">комментарий</a>"));
+        assertEquals("y?", data.initialMarks());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void linkMarksToggleInButtonsAndBecomeDecisions() {
+        Map<String, Object> markup = ModerationCard.decisionKeyboard(17, "y?");
+        List<List<Map<String, Object>>> rows = (List<List<Map<String, Object>>>) markup.get("inline_keyboard");
+        assertEquals(3, rows.size());
+        assertEquals("✅ Ссылка в описании есть", rows.get(0).get(0).get("text"));
+        assertEquals("pm:17:n?", rows.get(0).get(0).get("callback_data"));
+        assertEquals("pm:17:yy", rows.get(1).get(0).get("callback_data"));
+        assertEquals("ok:17:y?", rows.get(2).get(0).get("callback_data"));
+        assertEquals("no:17:y?", rows.get(2).get(1).get("callback_data"));
+
+        assertFalse(ModerationCard.allMarked("y?"), "пока комментарий не отмечен, принять нельзя");
+        assertTrue(ModerationCard.allMarked("yn"));
+        assertEquals(Map.of(PlacementKind.DESCRIPTION, true, PlacementKind.COMMENT, false), ModerationCard.decisions("yn"));
+        assertEquals(Map.of(PlacementKind.COMMENT, true), ModerationCard.decisions("-y"));
+        assertEquals("yy", ModerationCard.toggle("?y", 0));
+        assertEquals("ny", ModerationCard.toggle("yy", 0));
+        assertEquals("yy", ModerationCard.toggle("ny", 0));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void cardWithoutLinksKeepsTwoButtonsAndOldCallbacksStillWork() {
+        Map<String, Object> markup = ModerationCard.decisionKeyboard(17, "--");
+        List<List<Map<String, Object>>> rows = (List<List<Map<String, Object>>>) markup.get("inline_keyboard");
+        assertEquals(1, rows.size());
+        assertEquals("ok:17", rows.get(0).get(0).get("callback_data"));
+
+        assertNull(ModerationCard.parseMarks(null), "кнопка карточки до появления отметок");
+        assertNull(ModerationCard.parseMarks("y?x"));
+        assertTrue(ModerationCard.allMarked(null));
+        assertTrue(ModerationCard.decisions(null).isEmpty());
+    }
+
+    private static ModerationCard.Data withLinks(ModerationCard.VideoLink... links) {
+        return new ModerationCard.Data("A1B2C3D4", "Кампания", null, "Креатор", "TikTok",
+                "https://www.tiktok.com/@user/video/1", null, 100_00L, FraudStatus.CLEAN, 0,
+                "https://example.com/app", List.of(links));
     }
 
     @Test

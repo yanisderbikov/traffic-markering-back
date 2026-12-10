@@ -333,28 +333,33 @@ class CampaignServiceImpl implements CampaignService {
     }
 
     /**
-     * «Ссылка и промокод». Ссылку и код проверяем сразу при сохранении — даже в черновике, чтобы заказчик
-     * узнал об опечатке до запуска; обязательность по надбавкам проверяет missingForLaunch.
+     * Надбавки: у «ссылки и промокода» — за ссылку в профиле и промокод в закрепе, у объявлений обоих способов
+     * оплаты — за ссылку в описании ролика и в комментарии. Ссылку и код проверяем сразу при сохранении — даже
+     * в черновике, чтобы заказчик узнал об опечатке до запуска; обязательность по надбавкам проверяет missingForLaunch.
      */
     private void applyPromoTerms(Campaign campaign, CampaignCreateUpdateRequestDTO request) {
         // null — не менять: у нового объявления это CONTINUOUS
         PaymentModel model = request.getPaymentModel() != null ? request.getPaymentModel() : campaign.paymentModel();
         campaign.setPaymentModel(model);
-        if (model != PaymentModel.SNAPSHOT) {
-            campaign.setPromoUrl(null);
-            campaign.setPromoCode(null);
-            campaign.setPromoBenefit(null);
-            campaign.setLinkBonusPerThousandKopecks(null);
-            campaign.setPromoBonusPerThousandKopecks(null);
-            campaign.setPlacementRetentionDays(null);
-            campaign.setMaxRewardPerVideoKopecks(null);
-            return;
-        }
+        campaign.setDescriptionBonusPerThousandKopecks(request.getDescriptionBonusPerThousandKopecks());
+        campaign.setCommentBonusPerThousandKopecks(request.getCommentBonusPerThousandKopecks());
         String url = trimToNull(request.getPromoUrl());
         if (url != null) {
             PromoLinks.validateCampaignUrl(url).ifPresent(error -> {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, error);
             });
+        }
+        if (model != PaymentModel.SNAPSHOT) {
+            // Ссылка и срок размещения нужны обычному объявлению, только если оно платит за ссылку под роликом
+            boolean videoLinks = campaign.descriptionBonus() > 0 || campaign.commentBonus() > 0;
+            campaign.setPromoUrl(videoLinks ? url : null);
+            campaign.setPlacementRetentionDays(videoLinks ? request.getPlacementRetentionDays() : null);
+            campaign.setPromoCode(null);
+            campaign.setPromoBenefit(null);
+            campaign.setLinkBonusPerThousandKopecks(null);
+            campaign.setPromoBonusPerThousandKopecks(null);
+            campaign.setMaxRewardPerVideoKopecks(null);
+            return;
         }
         String code = trimToNull(request.getPromoCode());
         if (code != null) {
@@ -385,6 +390,13 @@ class CampaignServiceImpl implements CampaignService {
                     "По объявлению уже есть отклики — способ оплаты не поменять. Запустите новое объявление");
         }
         if (!campaign.paysBySnapshot()) {
+            // Обычное объявление: креаторы могли поставить ссылку под роликами — заменить её нельзя, добавить можно
+            String requested = trimToNull(request.getPromoUrl());
+            if (campaign.getPromoUrl() != null && requested != null && !campaign.getPromoUrl().equals(requested)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Креаторы уже ставят прежнюю рекламную ссылку под роликами — её не поменять. "
+                                + "Если она перестала работать, поставьте объявление на паузу и запустите новое");
+            }
             return;
         }
         if (!Objects.equals(campaign.getPromoUrl(), trimToNull(request.getPromoUrl()))

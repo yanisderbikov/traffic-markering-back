@@ -10,6 +10,7 @@ import ru.trafficmarkering.model.fraud.TrustLevel;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
 import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.application.ApplicationStatus;
+import ru.trafficmarkering.model.application.Placement;
 import ru.trafficmarkering.model.application.PlacementState;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.campaign.PaymentModel;
@@ -68,6 +69,24 @@ class CampaignAccrualServiceImplTest {
         assertEquals(0L, fraud.getAccruedKopecks().longValue());
         assertEquals(700_00L, honest.getAccruedKopecks().longValue());
         assertEquals(700_00L, campaign.getSpentKopecks().longValue());
+    }
+
+    @Test
+    void recalculate_regularVideoAddsLinkBonusesUntilRejected() {
+        // Ссылка в описании на проверке уже занимает бюджет, отклонённая в комментарии — нет
+        Campaign campaign = campaign(350_00, 1_000_00);
+        Application video = application(ApplicationStatus.APPROVED, 2_000, 0);
+        video.setDescriptionBonusKopecks(50_00L);
+        video.setCommentBonusKopecks(30_00L);
+        video.setDescriptionPlacement(Placement.of(true));
+        video.setCommentPlacement(Placement.of(true));
+        video.comment().setState(PlacementState.REJECTED);
+        when(getterApplication.getByCampaignIdOrderByCreatedAt(campaign.getId())).thenReturn(List.of(video));
+
+        service.recalculate(campaign);
+
+        assertEquals(800_00L, video.getAccruedKopecks().longValue());
+        assertEquals(800_00L, campaign.getSpentKopecks().longValue());
     }
 
     @Test

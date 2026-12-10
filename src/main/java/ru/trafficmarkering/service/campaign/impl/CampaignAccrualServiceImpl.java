@@ -62,7 +62,8 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
                         trust.getOrDefault(application.getCreator().getId(), TrustLevel.NEW));
                 // isAccruable учитывает и статус отклика, и вердикт антифрода: за накрутку не платим
                 if (application.isAccruable() && campaign.paysViews(views)) {
-                    accrued = PayoutCalculator.accrual(views, application.rateFor(campaign), budget - spent);
+                    // Ставка ролика и надбавки за ссылку под роликом, по которым нет отказа: они тоже занимают бюджет
+                    accrued = PayoutCalculator.accrual(views, application.reservedRateFor(campaign), budget - spent);
                     spent += accrued;
                 }
             }

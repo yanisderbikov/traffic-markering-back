@@ -7,6 +7,7 @@ import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.config.CommissionProperties;
 import ru.trafficmarkering.config.FraudProperties;
 import ru.trafficmarkering.dto.placement.PlacementDecisionRequestDTO;
+import ru.trafficmarkering.dto.placement.PlacementProofRequestDTO;
 import ru.trafficmarkering.dto.placement.SnapshotQuoteDTO;
 import ru.trafficmarkering.dto.placement.SnapshotQuoteRequestDTO;
 import ru.trafficmarkering.dto.placement.SnapshotSubmitRequestDTO;
@@ -70,11 +71,12 @@ class PlacementServiceImplTest {
     private final CampaignAccrualService campaignAccrualService = mock(CampaignAccrualService.class);
     private final ApplicationNotifications notifications = mock(ApplicationNotifications.class);
     private final PlacementFinalizer placementFinalizer = mock(PlacementFinalizer.class);
+    private final DescriptionLinkChecker descriptionLinkChecker = mock(DescriptionLinkChecker.class);
 
     private final PlacementServiceImpl service = new PlacementServiceImpl(getterApplication, saverApplication,
             getterCreatorProfile, getterViewSnapshot, currentUserService, creatorTrustService, new FraudProperties(),
             new CommissionProperties(), videoChecks, profileLinkChecker, new PlacementDtos(mock(FileStorage.class)),
-            viewsSyncService, campaignAccrualService, notifications, placementFinalizer);
+            viewsSyncService, campaignAccrualService, notifications, placementFinalizer, descriptionLinkChecker);
 
     private final User customer = User.builder().id(1L).name("Заказчик").role(Role.CUSTOMER).build();
     private final User creator = User.builder().id(2L).name("Креатор").role(Role.CREATOR).build();
@@ -129,7 +131,7 @@ class PlacementServiceImplTest {
         ApplicationViewSnapshot snapshot = capture(10_480L, Instant.now());
         linkCheckReturns(PlacementCheck.FOUND);
 
-        SnapshotQuoteDTO quote = service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null));
+        SnapshotQuoteDTO quote = service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null, false, false));
 
         assertEquals(snapshot.getId(), quote.snapshotId());
         assertEquals(10_400L, quote.billableViews());
@@ -152,7 +154,7 @@ class PlacementServiceImplTest {
         });
 
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
-                () -> service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null)));
+                () -> service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null, false, false)));
 
         assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
         assertThat(error.getReason()).contains("только новые");
@@ -167,7 +169,7 @@ class PlacementServiceImplTest {
         });
 
         ResponseStatusException error = assertThrows(ResponseStatusException.class,
-                () -> service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null)));
+                () -> service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null, false, false)));
 
         assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
         assertThat(error.getReason()).contains("больше 7 дней");
@@ -182,7 +184,7 @@ class PlacementServiceImplTest {
             return new CapturedViews(snapshot(5_000L, Instant.now()));
         });
 
-        assertDoesNotThrow(() -> service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null)));
+        assertDoesNotThrow(() -> service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null, false, false)));
     }
 
     @Test
@@ -345,7 +347,7 @@ class PlacementServiceImplTest {
         when(getterApplication.getByIdForUpdate(work.getId())).thenReturn(Optional.of(work));
         linkCheckReturns(PlacementCheck.MISSING);
         PlacementFinalizer finalizer = new PlacementFinalizer(getterApplication, saverApplication, profileLinkChecker,
-                notifications);
+                descriptionLinkChecker, notifications);
 
         assertThat(finalizer.finalizeOne(work.getId())).isTrue();
 
@@ -362,7 +364,7 @@ class PlacementServiceImplTest {
         when(getterApplication.getByIdForUpdate(work.getId())).thenReturn(Optional.of(work));
         linkCheckReturns(PlacementCheck.UNKNOWN);
         PlacementFinalizer finalizer = new PlacementFinalizer(getterApplication, saverApplication, profileLinkChecker,
-                notifications);
+                descriptionLinkChecker, notifications);
 
         assertThat(finalizer.finalizeOne(work.getId())).isTrue();
 
@@ -370,7 +372,133 @@ class PlacementServiceImplTest {
         verify(notifications, never()).linkMissingAtRetentionEnd(any());
     }
 
+    @Test
+    void quote_videoLinkBonusesAddToRateAndDescriptionIsChecked() {
+        offerVideoLinks();
+        capture(10_480L, Instant.now());
+        linkCheckReturns(PlacementCheck.FOUND);
+        descriptionCheckReturns(PlacementCheck.FOUND);
+
+        SnapshotQuoteDTO quote = service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null, true, true));
+
+        assertEquals(20_00L, work.getDescriptionBonusKopecks());
+        assertEquals(10_00L, work.getCommentBonusKopecks());
+        assertEquals(208_00L, quote.descriptionKopecks());
+        assertEquals(104_00L, quote.commentKopecks());
+        assertEquals(1_352_00L, quote.totalKopecks());
+        assertEquals(130_00L, quote.rateKopecks());
+        assertEquals(520_00L, quote.baseOnlyKopecks());
+        assertEquals("FOUND", quote.descriptionCheckState());
+        assertThat(quote.withDescriptionLink()).isTrue();
+        assertThat(quote.withCommentLink()).isTrue();
+    }
+
+    @Test
+    void quote_rejectsVideoLinkBonusTheCampaignDoesNotPay() {
+        capture(10_000L, Instant.now());
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class,
+                () -> service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null, false, true)));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+        assertThat(error.getReason()).contains("в комментарии");
+    }
+
+    @Test
+    void submit_descriptionFoundIsVerified_commentWaitsForManager() {
+        offerVideoLinks();
+        ApplicationViewSnapshot snapshot = capture(10_000L, Instant.now());
+        linkCheckReturns(PlacementCheck.FOUND);
+        descriptionCheckReturns(PlacementCheck.FOUND);
+        service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null, true, true));
+        when(getterViewSnapshot.getByApplicationId(work.getId())).thenReturn(List.of(snapshot));
+
+        ResponseStatusException changed = assertThrows(ResponseStatusException.class, () -> service.submit(work.getId(),
+                videoLinksSubmit(snapshot, true, false, null)));
+        assertEquals(HttpStatus.CONFLICT, changed.getStatusCode());
+
+        service.submit(work.getId(), videoLinksSubmit(snapshot, true, true,
+                "https://www.youtube.com/shorts/dQw4w9WgXcQ?lc=Ug1"));
+
+        assertEquals(PlacementState.VERIFIED, work.description().state());
+        assertThat(work.description().getNote()).contains("автоматически");
+        assertEquals(PlacementState.PENDING, work.comment().state());
+        assertEquals("https://www.youtube.com/shorts/dQw4w9WgXcQ?lc=Ug1", work.comment().getProofUrl());
+        verify(descriptionLinkChecker).check(work);
+    }
+
+    @Test
+    void decide_videoLinkWorksOnRegularCampaign_profileLinkDoesNot() {
+        offerVideoLinks();
+        campaign.setPaymentModel(PaymentModel.CONTINUOUS);
+        work.setStatus(ApplicationStatus.PENDING);
+        work.setSubmittedAt(Instant.now());
+        work.setPlacementRetainUntil(Instant.now().plus(Duration.ofDays(7)));
+        work.setLinkPlacement(Placement.of(false));
+        work.setPromoPlacement(Placement.of(false));
+        work.setDescriptionBonusKopecks(20_00L);
+        work.setDescriptionPlacement(Placement.of(true));
+        when(currentUserService.require()).thenReturn(customer);
+
+        service.decide(work.getId(), PlacementKind.DESCRIPTION, new PlacementDecisionRequestDTO(PlacementState.VERIFIED, null));
+
+        assertEquals(PlacementState.VERIFIED, work.description().state());
+        ResponseStatusException profileLink = assertThrows(ResponseStatusException.class, () -> service.decide(work.getId(),
+                PlacementKind.LINK, new PlacementDecisionRequestDTO(PlacementState.VERIFIED, null)));
+        assertEquals(HttpStatus.BAD_REQUEST, profileLink.getStatusCode());
+    }
+
+    @Test
+    void resubmit_descriptionIsRecheckedWithoutProof() {
+        offerVideoLinks();
+        submittedWork();
+        work.setDescriptionBonusKopecks(20_00L);
+        work.setDescriptionPlacement(Placement.of(true));
+        work.description().decide(PlacementState.REJECTED, "Нет ссылки", 1L, Instant.now());
+        descriptionCheckReturns(PlacementCheck.FOUND);
+
+        service.resubmitProof(work.getId(), PlacementKind.DESCRIPTION, new PlacementProofRequestDTO(null, null));
+
+        assertEquals(PlacementState.VERIFIED, work.description().state());
+        verify(campaignAccrualService).recalculate(campaign);
+    }
+
+    @Test
+    void finalizer_descriptionMissingAtEndGoesBackToReview_commentEarned() {
+        submittedWork();
+        work.link().setState(PlacementState.NOT_SELECTED);
+        work.setDescriptionPlacement(Placement.of(true));
+        work.description().setState(PlacementState.VERIFIED);
+        work.setCommentPlacement(Placement.of(true));
+        work.comment().setState(PlacementState.VERIFIED);
+        work.setPlacementRetainUntil(Instant.now().minus(Duration.ofMinutes(5)));
+        when(getterApplication.getByIdForUpdate(work.getId())).thenReturn(Optional.of(work));
+        descriptionCheckReturns(PlacementCheck.MISSING);
+        PlacementFinalizer finalizer = new PlacementFinalizer(getterApplication, saverApplication, profileLinkChecker,
+                descriptionLinkChecker, notifications);
+
+        assertThat(finalizer.finalizeOne(work.getId())).isTrue();
+
+        assertEquals(PlacementState.PENDING, work.description().state());
+        assertThat(work.description().getNote()).contains("в описании");
+        assertEquals(PlacementState.EARNED, work.comment().state());
+        verify(notifications).videoLinkMissingAtRetentionEnd(work);
+    }
+
     // ---- помощники ----
+
+    private void offerVideoLinks() {
+        campaign.setDescriptionBonusPerThousandKopecks(20_00L);
+        campaign.setCommentBonusPerThousandKopecks(10_00L);
+    }
+
+    private void descriptionCheckReturns(PlacementCheck check) {
+        when(descriptionLinkChecker.check(any())).thenAnswer(invocation -> {
+            Application application = invocation.getArgument(0);
+            application.description().recordCheck(check, "проверка описания", Instant.now());
+            return check;
+        });
+    }
 
     private void submittedWork() {
         work.setStatus(ApplicationStatus.APPROVED);
@@ -386,7 +514,7 @@ class PlacementServiceImplTest {
     private ApplicationViewSnapshot quoted(long views, PlacementCheck linkCheck) {
         ApplicationViewSnapshot snapshot = capture(views, Instant.now());
         linkCheckReturns(linkCheck);
-        service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null));
+        service.quote(work.getId(), new SnapshotQuoteRequestDTO(VIDEO, null, false, false));
         when(getterViewSnapshot.getByApplicationId(work.getId())).thenReturn(List.of(snapshot));
         return snapshot;
     }
@@ -415,6 +543,16 @@ class PlacementServiceImplTest {
             application.link().recordCheck(check, "проверка", Instant.now());
             return check;
         });
+    }
+
+    /** Подача с обеими надбавками «ссылки и промокода» и выбранными ссылками под роликом */
+    private static SnapshotSubmitRequestDTO videoLinksSubmit(ApplicationViewSnapshot snapshot, boolean withDescription,
+                                                             boolean withComment, String commentLinkUrl) {
+        SnapshotSubmitRequestDTO request = submit(snapshot, true, true, null, "placement-proofs/pin.mp4");
+        request.setWithDescriptionLink(withDescription);
+        request.setWithCommentLink(withComment);
+        request.setCommentLinkUrl(commentLinkUrl);
+        return request;
     }
 
     private static SnapshotSubmitRequestDTO submit(ApplicationViewSnapshot snapshot, boolean withLink, boolean withPromo,

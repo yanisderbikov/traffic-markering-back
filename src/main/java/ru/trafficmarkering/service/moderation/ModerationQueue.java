@@ -12,6 +12,7 @@ import ru.trafficmarkering.config.ModerationProperties;
 import ru.trafficmarkering.dto.application.ApplicationStatusUpdateRequestDTO;
 import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.application.ApplicationStatus;
+import ru.trafficmarkering.model.application.PlacementKind;
 import ru.trafficmarkering.model.application.Platform;
 import ru.trafficmarkering.model.moderation.ModerationAssignment;
 import ru.trafficmarkering.model.moderation.ModerationAssignment.Status;
@@ -28,6 +29,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
@@ -267,7 +269,7 @@ public class ModerationQueue {
                 try {
                     message = client().sendVideoById(claim.chatId(), claim.fileId(),
                             ModerationCard.text(claim.card(), expiresAt, claim.offset(), true),
-                            ModerationCard.decisionKeyboard(claim.assignmentId()));
+                            ModerationCard.decisionKeyboard(claim.assignmentId(), claim.card().initialMarks()));
                     withVideo = true;
                     fileId = claim.fileId();
                 } catch (TelegramException e) {
@@ -285,7 +287,7 @@ public class ModerationQueue {
                     try {
                         message = client().sendVideo(claim.chatId(), file.get(), claim.card().publicId() + ".mp4",
                                 ModerationCard.text(claim.card(), expiresAt, claim.offset(), true),
-                                ModerationCard.decisionKeyboard(claim.assignmentId()), null);
+                                ModerationCard.decisionKeyboard(claim.assignmentId(), claim.card().initialMarks()), null);
                         withVideo = true;
                         fileId = message.path("video").path("file_id").asText(null);
                         if (fileId == null) {
@@ -304,7 +306,7 @@ public class ModerationQueue {
             if (message == null) {
                 message = client().sendMessage(claim.chatId(),
                         ModerationCard.text(claim.card(), expiresAt, claim.offset(), false),
-                        ModerationCard.decisionKeyboard(claim.assignmentId()), null);
+                        ModerationCard.decisionKeyboard(claim.assignmentId(), claim.card().initialMarks()), null);
             }
         } catch (TelegramException e) {
             fail(claim, e);
@@ -364,6 +366,16 @@ public class ModerationQueue {
 
     /** Принять или отклонить. telegramId сверяется с менеджером заявки — чужую кнопку не нажать */
     public Outcome decide(long assignmentId, long telegramId, ApplicationStatus decision, String reason) {
+        return decide(assignmentId, telegramId, decision, reason, Map.of());
+    }
+
+    /**
+     * Принять или отклонить с отметками менеджера по ссылкам под роликом.
+     *
+     * @param placements true — ссылка на месте, false — её нет; учитываются только при «Принять»
+     */
+    public Outcome decide(long assignmentId, long telegramId, ApplicationStatus decision, String reason,
+                          Map<PlacementKind, Boolean> placements) {
         Instant now = Instant.now();
         Decided decided;
         try {
@@ -373,7 +385,7 @@ public class ModerationQueue {
                     return null;
                 }
                 applicationService.moderateByManager(assignment.getApplicationId(),
-                        new ApplicationStatusUpdateRequestDTO(decision, reason), assignment.getModerator());
+                        new ApplicationStatusUpdateRequestDTO(decision, reason), assignment.getModerator(), placements);
                 assignment.close(Status.DECIDED, now);
                 assignment.setDecision(decision);
                 assignment.setReason(decision == ApplicationStatus.REJECTED ? reason : null);

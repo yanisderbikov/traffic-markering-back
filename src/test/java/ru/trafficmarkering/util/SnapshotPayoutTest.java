@@ -55,6 +55,20 @@ class SnapshotPayoutTest {
     }
 
     @Test
+    void breakdown_videoLinkBonusesAddUpWithTheRest() {
+        RateParts odd = new RateParts(333, 111, 77, 55, 33);
+        SnapshotPayout.Breakdown all = SnapshotPayout.breakdown(1_300, odd, kind -> true);
+        assertEquals(all.gross(), all.base() + all.link() + all.promo() + all.description() + all.comment());
+        assertEquals(SnapshotPayout.reward(1_300, odd.full(), null), all.gross());
+
+        SnapshotPayout.Breakdown descriptionOnly = SnapshotPayout.breakdown(1_300, odd,
+                kind -> kind == ru.trafficmarkering.model.application.PlacementKind.DESCRIPTION);
+        assertEquals(0, descriptionOnly.link());
+        assertEquals(0, descriptionOnly.comment());
+        assertEquals(SnapshotPayout.reward(1_300, 333 + 55, null), descriptionOnly.gross());
+    }
+
+    @Test
     void reward_cappedPerVideo() {
         assertEquals(700, SnapshotPayout.reward(10_000, RATES.full(), 700L));
         assertEquals(1_000, SnapshotPayout.reward(10_000, RATES.full(), null));

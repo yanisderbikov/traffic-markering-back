@@ -4,9 +4,10 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import ru.trafficmarkering.model.application.Placement;
 import ru.trafficmarkering.model.application.PlacementKind;
 
-@Schema(description = "Одна надбавка работы «ссылка и промокод»: состояние, доказательство, автопроверка, решение")
+@Schema(description = "Одна надбавка работы: состояние, доказательство, автопроверка, решение")
 public record PlacementDTO(
-        @Schema(description = "LINK — ссылка в профиле, PROMO — промокод в закрепе") String kind,
+        @Schema(description = "LINK — ссылка в профиле, PROMO — промокод в закрепе, DESCRIPTION — ссылка в описании ролика, "
+                + "COMMENT — ссылка в комментарии") String kind,
         @Schema(description = "Человекочитаемая надбавка", example = "Ссылка в профиле") String kindDescription,
         @Schema(description = "Предлагает ли объявление эту надбавку") boolean offered,
         @Schema(description = "NOT_SELECTED, PENDING, VERIFIED, EARNED, REJECTED") String state,

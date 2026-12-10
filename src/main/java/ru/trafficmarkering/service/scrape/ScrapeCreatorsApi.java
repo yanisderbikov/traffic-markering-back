@@ -116,7 +116,8 @@ public class ScrapeCreatorsApi {
                 JsonNode.number(statistics, "comment_count"),
                 JsonNode.number(statistics, "share_count"),
                 JsonNode.number(statistics, "collect_count"),
-                epochSeconds(JsonNode.number(video, "create_time")));
+                epochSeconds(JsonNode.number(video, "create_time")),
+                presentText(video, "desc"));
     }
 
     private ScrapeProfile instagramProfile(ProfileRef ref) {
@@ -161,7 +162,8 @@ public class ScrapeCreatorsApi {
                 firstCount(media, "edge_media_to_parent_comment", "edge_media_to_comment", "edge_media_preview_comment"),
                 null,
                 null,
-                epochSeconds(JsonNode.number(media, "taken_at_timestamp")));
+                epochSeconds(JsonNode.number(media, "taken_at_timestamp")),
+                instagramCaption(media));
     }
 
     private ScrapeProfile youtubeChannel(ProfileRef ref) {
@@ -209,7 +211,27 @@ public class ScrapeCreatorsApi {
                 JsonNode.number(response, "commentCountInt"),
                 null,
                 null,
-                parseOffset(JsonNode.text(response, "publishDate")));
+                parseOffset(JsonNode.text(response, "publishDate")),
+                presentText(response, "description"));
+    }
+
+    /** Подпись публикации Instagram: первый edge_media_to_caption; edges пуст — подписи нет, поля нет — неизвестно. */
+    private static String instagramCaption(Map<String, Object> media) {
+        if (!media.containsKey("edge_media_to_caption")) {
+            return null;
+        }
+        Map<String, Object> node = JsonNode.object(
+                JsonNode.firstObject(JsonNode.array(JsonNode.object(media, "edge_media_to_caption"), "edges")), "node");
+        String text = presentText(node, "text");
+        return text != null ? text : "";
+    }
+
+    /** Текст поля как есть: поля нет или оно null — null (источник не знает), пустая строка — текста нет. */
+    private static String presentText(Map<String, Object> source, String key) {
+        if (source == null || source.get(key) == null) {
+            return null;
+        }
+        return String.valueOf(source.get(key)).strip();
     }
 
     /** TikTok: ссылка в профиле лежит в user.bioLink.link; нет bioLink в ответе — источник ссылок не знает. */

@@ -99,8 +99,9 @@ public class CampaignCreateUpdateRequestDTO {
     private PaymentModel paymentModel;
 
     @Size(max = 1024, message = "Рекламная ссылка не длиннее 1024 символов")
-    @Schema(description = "SNAPSHOT: общая рекламная HTTPS-ссылка, которую креаторы ставят в ссылки профиля; "
-            + "обязательна, если есть надбавка за ссылку", example = "https://example.com/app?utm_source=offer")
+    @Schema(description = "Общая рекламная HTTPS-ссылка: креаторы ставят её в ссылки профиля (SNAPSHOT), в описание "
+            + "ролика и в комментарий под ним (оба способа оплаты); обязательна, если есть надбавка за ссылку",
+            example = "https://example.com/app?utm_source=offer")
     private String promoUrl;
 
     @Size(max = 64, message = "Промокод не длиннее 64 символов")
@@ -123,9 +124,20 @@ public class CampaignCreateUpdateRequestDTO {
             + "0 или null — не предлагается", example = "20000")
     private Long promoBonusPerThousandKopecks;
 
+    @PositiveOrZero(message = "Надбавка за ссылку в описании не может быть отрицательной")
+    @Schema(description = "Надбавка к ставке за рекламную ссылку в описании ролика, в копейках за 1000 просмотров; "
+            + "оба способа оплаты; 0 или null — не предлагается", example = "20000")
+    private Long descriptionBonusPerThousandKopecks;
+
+    @PositiveOrZero(message = "Надбавка за ссылку в комментарии не может быть отрицательной")
+    @Schema(description = "Надбавка к ставке за рекламную ссылку в комментарии к ролику, в копейках за 1000 просмотров; "
+            + "оба способа оплаты; 0 или null — не предлагается", example = "10000")
+    private Long commentBonusPerThousandKopecks;
+
     @Min(value = 1, message = "Срок размещения — от 1 дня")
     @Max(value = 90, message = "Срок размещения — не больше 90 дней")
-    @Schema(description = "SNAPSHOT: сколько дней после подачи держать ссылку и закреп; null — 7", example = "7")
+    @Schema(description = "Сколько дней после подачи держать ссылку и закреп, ссылку в описании и в комментарии; "
+            + "null — 7", example = "7")
     private Integer placementRetentionDays;
 
     @Positive(message = "Потолок за ролик должен быть больше нуля")

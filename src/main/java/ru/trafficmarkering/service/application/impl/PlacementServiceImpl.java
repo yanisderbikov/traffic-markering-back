@@ -46,6 +46,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.function.Predicate;
 
 /**
  * Работы «ссылка и промокод» по принципу бота TopGift: ролик → свежий снимок просмотров → расчёт → подача
@@ -85,6 +86,7 @@ class PlacementServiceImpl implements PlacementService {
     private final CampaignAccrualService campaignAccrualService;
     private final ApplicationNotifications notifications;
     private final PlacementFinalizer placementFinalizer;
+    private final DescriptionLinkChecker descriptionLinkChecker;
 
     @Override
     @Transactional
@@ -110,6 +112,7 @@ class PlacementServiceImpl implements PlacementService {
 
         // Тематика ролика задаёт базовую ставку: выбор можно менять, пока работа не подана
         ContentTopics.choose(application, campaign, request.getContentTopic());
+        Placements.chooseVideoLinks(application, campaign, request.isWithDescriptionLink(), request.isWithCommentLink());
         String previousKey = application.getVideoKey();
         videoChecks.attach(application, campaign, creator, request.getVideoUrl().trim());
         if (!Objects.equals(previousKey, application.getVideoKey())) {
@@ -126,6 +129,9 @@ class PlacementServiceImpl implements PlacementService {
         requireNotOlderThanMaxAge(application, Instant.now());
         if (application.link().state().selected()) {
             profileLinkChecker.check(application);
+        }
+        if (application.description().state().selected()) {
+            descriptionLinkChecker.check(application);
         }
         saverApplication.save(application);
         return quoteOf(application, campaign, snapshot);
@@ -151,10 +157,13 @@ class PlacementServiceImpl implements PlacementService {
         ApplicationViewSnapshot snapshot = requireFreshQuote(application, request);
         boolean withLink = application.link().state().selected();
         boolean withPromo = application.promo().state().selected();
-        if (request.isWithLink() != withLink || request.isWithPromo() != withPromo) {
+        if (request.isWithLink() != withLink || request.isWithPromo() != withPromo
+                || request.isWithDescriptionLink() != application.description().state().selected()
+                || request.isWithCommentLink() != application.comment().state().selected()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Вариант участия изменился после расчёта — рассчитайте работу ещё раз");
         }
+        String commentLinkUrl = Placements.proofUrl(request.getCommentLinkUrl());
 
         Instant now = Instant.now();
         // Расчёт живёт 15 минут: ролик мог «состариться» между расчётом и подачей
@@ -171,6 +180,12 @@ class PlacementServiceImpl implements PlacementService {
             }
             application.promo().resubmit(proofKey, Placements.proofUrl(request.getPromoCommentUrl()));
         }
+        PlacementCheck descriptionCheck = null;
+        if (application.description().state().selected()) {
+            descriptionCheck = application.description().getCheckState() != null
+                    ? application.description().getCheckState() : descriptionLinkChecker.check(application);
+        }
+        Placements.submitVideoLinks(application, descriptionCheck, commentLinkUrl, now);
 
         application.setBillingSnapshot(snapshot);
         application.setBillingViews(billableViews(application, campaign, snapshot));
@@ -191,13 +206,20 @@ class PlacementServiceImpl implements PlacementService {
     public ApplicationDTO resubmitProof(UUID applicationId, PlacementKind kind, PlacementProofRequestDTO request) {
         User creator = currentUserService.require(Role.CREATOR);
         Application application = requireOwn(applicationId, creator);
-        requireSnapshotCampaign(application);
+        requireCampaignOffering(application, kind);
         requireSubmittedAndAlive(application);
         Placement placement = requireRevisable(application, kind);
         String proofKey = Placements.proofKey(request.getProofKey());
         String proofUrl = Placements.proofUrl(request.getProofUrl());
 
-        if (kind == PlacementKind.LINK && profileLinkChecker.check(application) == PlacementCheck.FOUND) {
+        if (kind.videoLink()) {
+            // Ссылку под роликом креатор исправил: описание перепроверяем сами, комментарий снова посмотрит менеджер
+            PlacementCheck check = kind == PlacementKind.DESCRIPTION ? descriptionLinkChecker.check(application) : null;
+            placement.resubmit(proofKey, proofUrl);
+            if (check == PlacementCheck.FOUND) {
+                placement.decide(PlacementState.VERIFIED, Placements.AUTO_DESCRIPTION, null, Instant.now());
+            }
+        } else if (kind == PlacementKind.LINK && profileLinkChecker.check(application) == PlacementCheck.FOUND) {
             placement.resubmit(proofKey, proofUrl);
             placement.decide(PlacementState.VERIFIED, "Подтверждено автоматически: ссылка найдена в профиле",
                     null, Instant.now());
@@ -219,7 +241,7 @@ class PlacementServiceImpl implements PlacementService {
     public ApplicationDTO decline(UUID applicationId, PlacementKind kind) {
         User creator = currentUserService.require(Role.CREATOR);
         Application application = requireOwn(applicationId, creator);
-        requireSnapshotCampaign(application);
+        requireCampaignOffering(application, kind);
         if (application.getStatus() == ApplicationStatus.IN_PROGRESS) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Работа ещё не подана — просто выберите другой вариант участия");
@@ -238,35 +260,14 @@ class PlacementServiceImpl implements PlacementService {
     public ApplicationDTO decide(UUID applicationId, PlacementKind kind, PlacementDecisionRequestDTO request) {
         User moderator = currentUserService.require();
         Application application = requireApplication(applicationId);
-        Campaign campaign = requireSnapshotCampaign(application);
+        Campaign campaign = requireCampaignOffering(application, kind);
         boolean owner = campaign.getCustomer() != null && Objects.equals(campaign.getCustomer().getId(), moderator.getId());
         if (!owner && !moderator.getRole().isAdmin()) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Решать по надбавкам может заказчик объявления или модератор");
         }
         requireSubmittedAndAlive(application);
-        PlacementState decision = request.getDecision();
-        if (decision != PlacementState.VERIFIED && decision != PlacementState.REJECTED) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Надбавку можно только подтвердить или отклонить");
-        }
-        Placement placement = application.placement(kind);
-        switch (placement.state()) {
-            case NOT_SELECTED -> throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Креатор не выбирал эту надбавку");
-            case EARNED -> throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Надбавка уже засчитана — решение окончательное");
-            default -> {
-            }
-        }
-        String reason = Placements.trimToNull(request.getReason());
-        if (decision == PlacementState.REJECTED && reason == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Укажите причину отказа: её увидит креатор");
-        }
-        Instant now = Instant.now();
-        // Подтверждение после конца срока размещения сразу окончательно: держать ссылку дальше креатор не обязан
-        boolean retentionOver = application.getPlacementRetainUntil() != null
-                && !now.isBefore(application.getPlacementRetainUntil());
-        PlacementState next = decision == PlacementState.VERIFIED && retentionOver ? PlacementState.EARNED : decision;
-        placement.decide(next, reason, moderator.getId(), now);
+        PlacementState next = Placements.decide(application, kind, request.getDecision(), request.getReason(),
+                moderator.getId(), Instant.now());
         saverApplication.save(application);
         campaignAccrualService.recalculate(campaign);
         if (next == PlacementState.REJECTED) {
@@ -338,15 +339,19 @@ class PlacementServiceImpl implements PlacementService {
         RateParts rates = application.rateParts();
         boolean withLink = application.link().state().selected();
         boolean withPromo = application.promo().state().selected();
-        SnapshotPayout.Breakdown breakdown = SnapshotPayout.breakdown(billable, rates, withLink, withPromo);
+        boolean withDescription = application.description().state().selected();
+        boolean withComment = application.comment().state().selected();
+        Predicate<PlacementKind> selected = kind -> application.placement(kind).state().selected();
+        SnapshotPayout.Breakdown breakdown = SnapshotPayout.breakdown(billable, rates, selected);
         Long maxPerVideo = campaign.getMaxRewardPerVideoKopecks();
-        long reward = belowMin ? 0L : SnapshotPayout.reward(billable, rates.rate(withLink, withPromo), maxPerVideo);
+        long reward = belowMin ? 0L : SnapshotPayout.reward(billable, rates.rate(selected), maxPerVideo);
         long baseOnly = belowMin ? 0L : SnapshotPayout.reward(billable, rates.base(), maxPerVideo);
         long budgetLeft = campaign.remainingKopecks();
         long total = Math.min(reward, budgetLeft);
         long commission = commissionProperties.commissionOf(total);
 
         Placement link = application.link();
+        Placement description = application.description();
         Instant capturedAt = snapshot.getCapturedAt();
         return new SnapshotQuoteDTO(
                 snapshot.getId(),
@@ -366,7 +371,7 @@ class PlacementServiceImpl implements PlacementService {
                 rates.base(),
                 rates.link(),
                 rates.promo(),
-                rates.rate(withLink, withPromo),
+                rates.rate(selected),
                 withLink,
                 withPromo,
                 belowMin ? 0L : breakdown.base(),
@@ -385,7 +390,17 @@ class PlacementServiceImpl implements PlacementService {
                 withLink && link.getCheckState() != null ? link.getCheckState().getDescription() : null,
                 withLink ? link.getCheckDetail() : null,
                 campaign.retentionDays(),
-                Instant.now().plus(Duration.ofDays(campaign.retentionDays())).toString());
+                Instant.now().plus(Duration.ofDays(campaign.retentionDays())).toString(),
+                rates.description(),
+                rates.comment(),
+                withDescription,
+                withComment,
+                belowMin ? 0L : breakdown.description(),
+                belowMin ? 0L : breakdown.comment(),
+                withDescription && description.getCheckState() != null ? description.getCheckState().name() : null,
+                withDescription && description.getCheckState() != null
+                        ? description.getCheckState().getDescription() : null,
+                withDescription ? description.getCheckDetail() : null);
     }
 
     private long billableViews(Application application, Campaign campaign, ApplicationViewSnapshot snapshot) {
@@ -466,6 +481,14 @@ class PlacementServiceImpl implements PlacementService {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Это чужой отклик");
         }
         return application;
+    }
+
+    /**
+     * Ссылка в профиле и промокод в закрепе есть только у «ссылки и промокода»; ссылки под роликом —
+     * у объявлений обоих способов оплаты.
+     */
+    private static Campaign requireCampaignOffering(Application application, PlacementKind kind) {
+        return kind.videoLink() ? application.getCampaign() : requireSnapshotCampaign(application);
     }
 
     private static Campaign requireSnapshotCampaign(Application application) {

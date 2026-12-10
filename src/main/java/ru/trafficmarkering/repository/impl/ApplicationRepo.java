@@ -59,7 +59,8 @@ interface ApplicationRepo extends JpaRepository<Application, UUID> {
     /** Очередь модерации: ролики на проверке и поданные работы, у которых надбавка ждёт решения. */
     @Query("select a from Application a join fetch a.campaign join fetch a.creator "
             + "where a.status = :pending or (a.status in :working "
-            + "and (a.linkPlacement.state = :placementPending or a.promoPlacement.state = :placementPending)) "
+            + "and (a.linkPlacement.state = :placementPending or a.promoPlacement.state = :placementPending "
+            + "or a.descriptionPlacement.state = :placementPending or a.commentPlacement.state = :placementPending)) "
             + "order by a.createdAt asc")
     List<Application> findAwaitingModeration(@Param("pending") ApplicationStatus pending,
                                              @Param("working") Collection<ApplicationStatus> working,
@@ -68,7 +69,8 @@ interface ApplicationRepo extends JpaRepository<Application, UUID> {
     /** Работы с подтверждёнными, но ещё условными надбавками, у которых истёк срок размещения. */
     @Query("select a from Application a join fetch a.campaign join fetch a.creator "
             + "where a.placementRetainUntil <= :now and a.status in :working "
-            + "and (a.linkPlacement.state = :verified or a.promoPlacement.state = :verified) "
+            + "and (a.linkPlacement.state = :verified or a.promoPlacement.state = :verified "
+            + "or a.descriptionPlacement.state = :verified or a.commentPlacement.state = :verified) "
             + "order by a.placementRetainUntil asc")
     List<Application> findPlacementsDue(@Param("now") Instant now,
                                         @Param("working") Collection<ApplicationStatus> working,

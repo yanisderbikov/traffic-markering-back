@@ -7,9 +7,10 @@ import ru.trafficmarkering.model.application.PlacementKind;
 import ru.trafficmarkering.model.application.RateParts;
 import ru.trafficmarkering.model.campaign.Campaign;
 
-@Schema(description = "Условия и состояние работы «ссылка и промокод»: ставки, снимок при подаче, материалы, надбавки")
+@Schema(description = "Надбавки работы: ставки, снимок при подаче («ссылка и промокод»), материалы, состояние каждой надбавки. "
+        + "Есть у работ «ссылки и промокода» и у обычных роликов, если объявление платит за ссылку под роликом")
 public record ApplicationPlacementDTO(
-        @Schema(description = "Базовая ставка за 1000 просмотров на момент взятия оффера, в копейках") Long baseRatePerThousandKopecks,
+        @Schema(description = "Базовая ставка работы за 1000 просмотров, в копейках") Long baseRatePerThousandKopecks,
         @Schema(description = "Надбавка за ссылку в профиле, в копейках за 1000 просмотров; 0 — не предлагается") Long linkBonusPerThousandKopecks,
         @Schema(description = "Надбавка за промокод в закрепе, в копейках за 1000 просмотров; 0 — не предлагается") Long promoBonusPerThousandKopecks,
         @Schema(description = "Ставка выбранного варианта: база и выбранные надбавки") Long selectedRatePerThousandKopecks,
@@ -26,19 +27,33 @@ public record ApplicationPlacementDTO(
         @Schema(description = "Общий промокод кампании") String promoCode,
         @Schema(description = "Что даёт промокод зрителю") String promoBenefit,
         PlacementDTO link,
-        PlacementDTO promo
+        PlacementDTO promo,
+        @Schema(description = "Надбавка за ссылку в описании ролика, в копейках за 1000 просмотров; 0 — не предлагается")
+        Long descriptionBonusPerThousandKopecks,
+        @Schema(description = "Надбавка за ссылку в комментарии, в копейках за 1000 просмотров; 0 — не предлагается")
+        Long commentBonusPerThousandKopecks,
+        PlacementDTO description,
+        PlacementDTO comment
 ) {
-    public static ApplicationPlacementDTO from(Application application, Campaign campaign,
-                                               String linkProofFileUrl, String promoProofFileUrl) {
+    public static ApplicationPlacementDTO from(Application application, Campaign campaign, String linkProofFileUrl,
+                                               String promoProofFileUrl, String descriptionProofFileUrl,
+                                               String commentProofFileUrl) {
         RateParts rates = application.rateParts();
         ApplicationViewSnapshot billing = application.getBillingSnapshot();
         boolean offersLink = rates.link() > 0 && campaign.getPromoUrl() != null;
         boolean offersPromo = rates.promo() > 0 && campaign.getPromoCode() != null;
+        // Ставки ссылок под роликом фиксируются не позже подачи: до неё показываем то, что предлагает объявление
+        long descriptionBonus = application.getDescriptionBonusKopecks() != null ? rates.description()
+                : (campaign.offersDescription() ? campaign.descriptionBonus() : 0L);
+        long commentBonus = application.getCommentBonusKopecks() != null ? rates.comment()
+                : (campaign.offersComment() ? campaign.commentBonus() : 0L);
+        boolean offersDescription = descriptionBonus > 0 && campaign.getPromoUrl() != null;
+        boolean offersComment = commentBonus > 0 && campaign.getPromoUrl() != null;
         return new ApplicationPlacementDTO(
-                rates.base(),
+                application.rateFor(campaign),
                 rates.link(),
                 rates.promo(),
-                rates.rate(application.link().state().selected(), application.promo().state().selected()),
+                application.selectedRate(),
                 application.reservedRate(),
                 application.creditableRate(),
                 application.getBillingViews(),
@@ -52,6 +67,11 @@ public record ApplicationPlacementDTO(
                 campaign.getPromoCode(),
                 campaign.getPromoBenefit(),
                 PlacementDTO.from(PlacementKind.LINK, offersLink, application.link(), linkProofFileUrl),
-                PlacementDTO.from(PlacementKind.PROMO, offersPromo, application.promo(), promoProofFileUrl));
+                PlacementDTO.from(PlacementKind.PROMO, offersPromo, application.promo(), promoProofFileUrl),
+                descriptionBonus,
+                commentBonus,
+                PlacementDTO.from(PlacementKind.DESCRIPTION, offersDescription, application.description(),
+                        descriptionProofFileUrl),
+                PlacementDTO.from(PlacementKind.COMMENT, offersComment, application.comment(), commentProofFileUrl));
     }
 }

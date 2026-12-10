@@ -24,6 +24,11 @@ public final class PromoLinks {
     private static final int MAX_UNWRAP = 3;
     private static final Pattern IPV4 = Pattern.compile("\\d{1,3}(\\.\\d{1,3}){3}");
     private static final Pattern PROMO_CODE = Pattern.compile("[\\p{L}\\p{N}_\\-]{2,64}");
+    /** Адрес в свободном тексте: со схемой или без, домен с зоной из букв, дальше путь и параметры до пробела */
+    private static final Pattern URL_IN_TEXT = Pattern.compile(
+            "(?i)(?:https?://)?(?:[\\p{L}\\p{N}](?:[\\p{L}\\p{N}-]*[\\p{L}\\p{N}])?\\.)+\\p{L}{2,}(?::\\d{2,5})?"
+                    + "(?:[/?#][^\\s<>\"«»]*)?");
+    private static final String TRAILING_PUNCTUATION = ".,;:!?)]}'\"…";
 
     private PromoLinks() {
     }
@@ -77,6 +82,33 @@ public final class PromoLinks {
             return Optional.of("Промокод — от 2 до 64 букв и цифр, можно дефис и подчёркивание, без пробелов");
         }
         return Optional.empty();
+    }
+
+    /**
+     * Адреса из свободного текста — описания ролика или комментария, со схемой и без. Знаки препинания в конце
+     * («смотрите example.com/app.») к адресу не относятся.
+     */
+    public static List<String> linksInText(String text) {
+        List<String> links = new ArrayList<>();
+        if (text == null || text.isBlank()) {
+            return links;
+        }
+        var matcher = URL_IN_TEXT.matcher(text);
+        while (matcher.find()) {
+            String link = matcher.group();
+            while (!link.isEmpty() && TRAILING_PUNCTUATION.indexOf(link.charAt(link.length() - 1)) >= 0) {
+                link = link.substring(0, link.length() - 1);
+            }
+            if (!link.isEmpty() && !links.contains(link)) {
+                links.add(link);
+            }
+        }
+        return links;
+    }
+
+    /** Первая ссылка в тексте, которая ведёт туда же, куда рекламная. */
+    public static Optional<String> findInText(String expected, String text) {
+        return linksInText(text).stream().filter(link -> matches(expected, link)).findFirst();
     }
 
     /** Есть ли среди ссылок профиля рекламная ссылка кампании. */

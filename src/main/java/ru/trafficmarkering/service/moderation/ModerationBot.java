@@ -207,14 +207,31 @@ public class ModerationBot {
         try {
             switch (action) {
                 case "ok" -> {
+                    String marks = ModerationCard.parseMarks(parts.length > 2 ? parts[2] : null);
+                    if (!ModerationCard.allMarked(marks)) {
+                        client().answerCallback(callbackId,
+                                "Сначала отметьте кнопками выше, есть ли рекламная ссылка под роликом");
+                        return;
+                    }
                     ModerationQueue.Outcome outcome = queue.decide(Long.parseLong(parts[1]), telegramId,
-                            ApplicationStatus.APPROVED, null);
+                            ApplicationStatus.APPROVED, null, ModerationCard.decisions(marks));
                     client().answerCallback(callbackId, outcome.toast());
+                }
+                case "pm" -> {
+                    long id = Long.parseLong(parts[1]);
+                    String marks = ModerationCard.parseMarks(parts.length > 2 ? parts[2] : null);
+                    if (marks != null && queue.ownsActive(id, telegramId)) {
+                        client().editMarkup(chatId, messageId, ModerationCard.decisionKeyboard(id, marks));
+                        client().answerCallback(callbackId, null);
+                    } else {
+                        client().answerCallback(callbackId, "Заявка уже закрыта");
+                    }
                 }
                 case "no" -> {
                     long id = Long.parseLong(parts[1]);
+                    String marks = ModerationCard.parseMarks(parts.length > 2 ? parts[2] : null);
                     if (queue.ownsActive(id, telegramId)) {
-                        client().editMarkup(chatId, messageId, ModerationCard.reasonsKeyboard(id));
+                        client().editMarkup(chatId, messageId, ModerationCard.reasonsKeyboard(id, marks));
                         client().answerCallback(callbackId, "Выберите причину — её увидит креатор");
                     } else {
                         client().answerCallback(callbackId, "Заявка уже закрыта");
@@ -243,7 +260,8 @@ public class ModerationBot {
                 case "bk" -> {
                     long id = Long.parseLong(parts[1]);
                     if (queue.awaitReason(id, telegramId, false)) {
-                        client().editMarkup(chatId, messageId, ModerationCard.decisionKeyboard(id));
+                        client().editMarkup(chatId, messageId, ModerationCard.decisionKeyboard(id,
+                                ModerationCard.parseMarks(parts.length > 2 ? parts[2] : null)));
                     }
                     client().answerCallback(callbackId, null);
                 }
@@ -372,7 +390,10 @@ public class ModerationBot {
                 + "• На заявку — " + holdLabel() + ". Не успели — она уйдёт другому менеджеру.\n"
                 + "• Пропустили " + properties.getPauseAfterMissed() + " подряд — станете неактивны, заявки перестанут приходить. "
                 + "Включиться снова — /on.\n"
-                + "• «Отклонить» просит причину: выберите готовую или напишите свою — её увидит креатор.\n\n"
+                + "• «Отклонить» просит причину: выберите готовую или напишите свою — её увидит креатор.\n"
+                + "• Если креатор отметил рекламную ссылку в описании или в комментарии, над «Принять» появятся кнопки: "
+                + "откройте ролик, проверьте и отметьте «есть» или «нет». Без ссылки ролик всё равно принимается — "
+                + "не будет только надбавки.\n\n"
                 + "/on — активен, /off — неактивен (перерыв), /hours — часы приёма, /stats — статистика.";
     }
 

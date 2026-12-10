@@ -11,9 +11,14 @@ import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.application.Application;
 import ru.trafficmarkering.model.application.ApplicationStatus;
+import ru.trafficmarkering.model.application.Placement;
+import ru.trafficmarkering.model.application.PlacementCheck;
+import ru.trafficmarkering.model.application.PlacementKind;
+import ru.trafficmarkering.model.application.PlacementState;
 import ru.trafficmarkering.model.application.Platform;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.campaign.CampaignStatus;
+import ru.trafficmarkering.model.moderation.Moderator;
 import ru.trafficmarkering.model.social.SocialAccount;
 import ru.trafficmarkering.repository.ApplicationDeleter;
 import ru.trafficmarkering.repository.GetterApplication;
@@ -34,11 +39,14 @@ import ru.trafficmarkering.service.social.SocialVideoOwnership;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.EnumSet;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -70,6 +78,8 @@ class ApplicationServiceImplTest {
     private final ru.trafficmarkering.service.notify.ApplicationNotifications notifications =
             mock(ru.trafficmarkering.service.notify.ApplicationNotifications.class);
 
+    private final DescriptionLinkChecker descriptionLinkChecker = mock(DescriptionLinkChecker.class);
+
     private final ru.trafficmarkering.service.views.ViewsSyncService viewsSyncService =
             mock(ru.trafficmarkering.service.views.ViewsSyncService.class);
 
@@ -79,7 +89,7 @@ class ApplicationServiceImplTest {
             saverViewSnapshot, creatorTrustService, fraudCheckService,
             new VideoChecks(getterApplication, getterSocialAccount, shortLinkResolver, socialVideoOwnership),
             notifications, new PlacementDtos(mock(ru.trafficmarkering.service.storage.FileStorage.class)),
-            viewsSyncService);
+            viewsSyncService, descriptionLinkChecker);
 
     {
         when(creatorTrustService.levelOf(any())).thenReturn(TrustLevel.NEW);
@@ -386,6 +396,104 @@ class ApplicationServiceImplTest {
 
         assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
         verify(saverApplication, never()).save(any());
+    }
+
+    @Test
+    void apply_regularVideoWithLinkUnderVideo_descriptionCheckedCommentWaits() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        campaign.setPromoUrl("https://example.com/app");
+        campaign.setDescriptionBonusPerThousandKopecks(50_00L);
+        campaign.setCommentBonusPerThousandKopecks(30_00L);
+        when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
+        when(getterCampaign.getById(campaign.getId())).thenReturn(Optional.of(campaign));
+        when(getterSocialAccount.getActiveByUserIdAndPlatform(creator.getId(), Platform.YOUTUBE_SHORTS))
+                .thenReturn(Optional.of(new SocialAccount()));
+        when(getterApplication.getActiveByVideoKey(anyString())).thenReturn(Optional.empty());
+        when(getterApplication.existsByPublicId(anyString())).thenReturn(false);
+        when(getterCreatorProfile.getByUserId(creator.getId())).thenReturn(Optional.empty());
+        when(saverApplication.save(any())).thenAnswer(invocation -> invocation.getArgument(0));
+        when(descriptionLinkChecker.check(any())).thenAnswer(invocation -> {
+            Application application = invocation.getArgument(0);
+            application.description().recordCheck(PlacementCheck.MISSING, "В описании ролика нет ссылок", Instant.now());
+            return PlacementCheck.MISSING;
+        });
+        ApplicationCreateRequestDTO request = request(campaign, YOUTUBE_URL);
+        request.setWithDescriptionLink(true);
+        request.setWithCommentLink(true);
+        request.setCommentLinkUrl("https://www.youtube.com/shorts/dQw4w9WgXcQ?lc=Ug1");
+
+        ApplicationDTO saved = service.apply(request);
+
+        assertEquals("PENDING", saved.status());
+        assertEquals("PENDING", saved.placement().description().state());
+        assertEquals("MISSING", saved.placement().description().checkState());
+        assertEquals("PENDING", saved.placement().comment().state());
+        assertEquals("https://www.youtube.com/shorts/dQw4w9WgXcQ?lc=Ug1", saved.placement().comment().proofUrl());
+        assertEquals(350_00L + 50_00L + 30_00L, saved.placement().selectedRatePerThousandKopecks());
+        assertNotNull(saved.placement().retainUntil());
+        verify(notifications).submitted(any());
+    }
+
+    @Test
+    void apply_rejectsLinkBonusTheCampaignDoesNotPay() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        when(currentUserService.require(Role.CREATOR)).thenReturn(creator);
+        when(getterCampaign.getById(campaign.getId())).thenReturn(Optional.of(campaign));
+        when(getterSocialAccount.getActiveByUserIdAndPlatform(creator.getId(), Platform.YOUTUBE_SHORTS))
+                .thenReturn(Optional.of(new SocialAccount()));
+        when(getterApplication.getActiveByVideoKey(anyString())).thenReturn(Optional.empty());
+        when(getterApplication.existsByPublicId(anyString())).thenReturn(false);
+        ApplicationCreateRequestDTO request = request(campaign, YOUTUBE_URL);
+        request.setWithDescriptionLink(true);
+
+        ResponseStatusException error = assertThrows(ResponseStatusException.class, () -> service.apply(request));
+
+        assertEquals(HttpStatus.BAD_REQUEST, error.getStatusCode());
+        verify(saverApplication, never()).save(any());
+    }
+
+    @Test
+    void moderateByManager_approvesWithLinkMarks_rejectedLinkNotifiesCreator() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        campaign.setPromoUrl("https://example.com/app");
+        Application application = pending(campaign);
+        application.setSubmittedAt(Instant.now());
+        application.setPlacementRetainUntil(Instant.now().plus(java.time.Duration.ofDays(7)));
+        application.setDescriptionBonusKopecks(50_00L);
+        application.setCommentBonusKopecks(30_00L);
+        application.setDescriptionPlacement(Placement.of(true));
+        application.setCommentPlacement(Placement.of(true));
+        when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
+
+        service.moderateByManager(application.getId(),
+                new ApplicationStatusUpdateRequestDTO(ApplicationStatus.APPROVED, null), new Moderator(),
+                Map.of(PlacementKind.DESCRIPTION, true, PlacementKind.COMMENT, false));
+
+        assertEquals(ApplicationStatus.APPROVED, application.getStatus());
+        assertEquals(PlacementState.VERIFIED, application.description().state());
+        assertEquals(PlacementState.REJECTED, application.comment().state());
+        assertThat(application.comment().getNote()).contains("в комментариях");
+        assertEquals(350_00L + 50_00L, application.reservedRate());
+        verify(notifications).placementRejected(application, PlacementKind.COMMENT);
+        verify(notifications, never()).placementRejected(application, PlacementKind.DESCRIPTION);
+        verify(campaignAccrualService).recalculate(campaign);
+    }
+
+    @Test
+    void moderateByManager_rejectedVideoLeavesLinkMarksAlone() {
+        Campaign campaign = activeCampaign(EnumSet.of(Platform.YOUTUBE_SHORTS));
+        Application application = pending(campaign);
+        application.setSubmittedAt(Instant.now());
+        application.setDescriptionPlacement(Placement.of(true));
+        when(getterApplication.getById(application.getId())).thenReturn(Optional.of(application));
+
+        service.moderateByManager(application.getId(),
+                new ApplicationStatusUpdateRequestDTO(ApplicationStatus.REJECTED, "Нет рекламной интеграции"),
+                new Moderator(), Map.of(PlacementKind.DESCRIPTION, false));
+
+        assertEquals(ApplicationStatus.REJECTED, application.getStatus());
+        assertEquals(PlacementState.PENDING, application.description().state());
+        verify(notifications, never()).placementRejected(any(), any());
     }
 
     private Application pending(Campaign campaign) {

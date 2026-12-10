@@ -249,7 +249,7 @@ class EarningsServiceImpl implements EarningsService {
             return maturedSnapshotUncredited(application, campaign, trust, matureBefore);
         }
         long credited = application.getCreditedKopecks() != null ? application.getCreditedKopecks() : 0L;
-        if (holdDays <= 0) {
+        if (holdDays <= 0 && !application.hasSelectedPlacements()) {
             return application.accrued() - credited;
         }
         List<ApplicationViewSnapshot> snapshots = getterViewSnapshot.getByApplicationId(application.getId());
@@ -269,8 +269,9 @@ class EarningsServiceImpl implements EarningsService {
         if (!campaign.paysViews(views)) {
             return 0L;
         }
+        // Надбавки за ссылку под роликом уходят в кошелёк, только когда засчитаны — после срока размещения
         long maturedAccrual = Math.min(application.accrued(),
-                PayoutCalculator.accrual(views, application.rateFor(campaign), Long.MAX_VALUE));
+                PayoutCalculator.accrual(views, application.creditableRateFor(campaign), Long.MAX_VALUE));
         return maturedAccrual - credited;
     }
 

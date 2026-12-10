@@ -38,6 +38,16 @@ public class SnapshotSubmitRequestDTO {
     @Schema(description = "Ссылка на сам закреплённый комментарий, если площадка её даёт")
     private String promoCommentUrl;
 
+    @Schema(description = "Вариант из расчёта: ссылка в описании ролика; должен совпасть с расчётом")
+    private boolean withDescriptionLink;
+
+    @Schema(description = "Вариант из расчёта: ссылка в комментарии к ролику; должен совпасть с расчётом")
+    private boolean withCommentLink;
+
+    @Size(max = 1024)
+    @Schema(description = "Ссылка на сам комментарий с рекламной ссылкой, если площадка её даёт")
+    private String commentLinkUrl;
+
     @Schema(description = "Комментарий заказчику")
     private String comment;
 }

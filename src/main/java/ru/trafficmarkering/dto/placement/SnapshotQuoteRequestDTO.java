@@ -25,4 +25,10 @@ public class SnapshotQuoteRequestDTO {
     @Schema(description = "Тематика ролика из contentRates объявления; обязательна, если заказчик задал ставки по тематикам",
             example = "CS и Dota 2")
     private String contentTopic;
+
+    @Schema(description = "Рекламная ссылка объявления стоит в описании ролика — надбавка за ссылку в описании")
+    private boolean withDescriptionLink;
+
+    @Schema(description = "Рекламная ссылка объявления оставлена в комментарии к ролику — надбавка за ссылку в комментарии")
+    private boolean withCommentLink;
 }
