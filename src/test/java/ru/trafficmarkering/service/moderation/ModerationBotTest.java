@@ -385,6 +385,14 @@ class ModerationBotTest {
     }
 
     @Test
+    @DisplayName("Кнопка пояса без значения — «Кнопка устарела», а не зависшая кнопка")
+    void timezoneButtonWithoutValue() {
+        bot.handle(button("tz"));
+        verify(client).answerCallback("cb-1", "Кнопка устарела");
+        verify(roster, never()).update(anyLong(), any());
+    }
+
+    @Test
     @DisplayName("Неизвестный пояс не сохраняется")
     void unknownTimezone() {
         bot.handle(button("tz:+13:00"));

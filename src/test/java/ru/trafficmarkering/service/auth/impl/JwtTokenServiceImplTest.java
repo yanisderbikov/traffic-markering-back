@@ -59,6 +59,15 @@ class JwtTokenServiceImplTest {
     }
 
     @Test
+    @DisplayName("Роль, которой больше нет, даёт null, а не исключение: старый токен — просто анонимный запрос")
+    void tokenWithUnknownRole() {
+        String token = Jwts.builder().subject("a@x.ru").claim("role", "MARKETING_LEAD")
+                .signWith(Keys.hmacShaKeyFor(SECRET.getBytes(StandardCharsets.UTF_8))).compact();
+        assertThat(service.isValid(token)).isTrue();
+        assertThat(service.getRole(token)).isNull();
+    }
+
+    @Test
     @DisplayName("Сервисный секрет: совпадение строго; не настроен — доступа нет ни у кого")
     void serviceToken() {
         assertThat(service.isServiceToken("svc")).isTrue();

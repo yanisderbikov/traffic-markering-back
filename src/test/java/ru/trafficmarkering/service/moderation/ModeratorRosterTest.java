@@ -310,6 +310,9 @@ class ModeratorRosterTest {
                 .isInstanceOfSatisfying(ResponseStatusException.class,
                         e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND));
         assertThatThrownBy(() -> roster.setActive("@x", true)).isInstanceOf(ResponseStatusException.class);
+        assertThatThrownBy(() -> roster.setActive("@Ghost_Moder", true))
+                .hasMessageContaining("Менеджера @ghost_moder нет в списке")
+                .hasMessageNotContaining("@@");
         verify(queue, never()).kick();
     }
 

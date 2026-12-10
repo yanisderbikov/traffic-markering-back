@@ -103,6 +103,20 @@ class UtilEdgeCasesTest {
     }
 
     @Test
+    @DisplayName("Кириллический домен: проходит проверку и совпадает со своей punycode-записью")
+    void cyrillicDomain() {
+        assertThat(PromoLinks.validateCampaignUrl("https://пример.рф/акция")).isEmpty();
+        assertThat(PromoLinks.validateCampaignUrl("https://магазин.пример.рф:8443/акция?utm=1")).isEmpty();
+        assertThat(PromoLinks.validateCampaignUrl("https://user:pass@пример.рф/акция"))
+                .contains("В рекламной ссылке не должно быть логина и пароля");
+        assertThat(PromoLinks.validateCampaignUrl("https://пример/акция")).contains("В рекламной ссылке нет адреса сайта");
+
+        assertThat(PromoLinks.matches("https://пример.рф/акция", "https://xn--e1afmkfd.xn--p1ai/акция")).isTrue();
+        assertThat(PromoLinks.matches("пример.рф/акция", "https://www.пример.рф/акция")).isTrue();
+        assertThat(PromoLinks.matches("https://пример.рф/акция", "https://другой.рф/акция")).isFalse();
+    }
+
+    @Test
     @DisplayName("Промокод: пустой и null отклоняются")
     void promoCodeNull() {
         assertThat(PromoLinks.validatePromoCode(null)).contains("Укажите промокод");

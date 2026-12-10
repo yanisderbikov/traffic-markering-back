@@ -69,7 +69,15 @@ class JwtTokenServiceImpl implements JwtTokenService {
     @Override
     public Role getRole(String token) {
         String roleStr = parseClaims(token).get("role", String.class);
-        return roleStr != null ? Role.valueOf(roleStr) : null;
+        if (roleStr == null) {
+            return null;
+        }
+        try {
+            return Role.valueOf(roleStr);
+        } catch (IllegalArgumentException e) {
+            // Роль переименовали или убрали, а токен выпущен раньше: такой запрос — анонимный, а не 500
+            return null;
+        }
     }
 
     private Claims parseClaims(String token) {

@@ -406,8 +406,8 @@ public class StudioBot {
                         new StudioService.Inputs(key, null, null), delivery, null);
             }
             StudioJobDTO first = studio.toDTO(created.get(0));
-            String what = template != null ? "по шаблону «" + escape(template.getName()) + "»" : "";
-            reply(chatId, "Принято " + what + (created.size() > 1 ? " — пакет из " + created.size() + " MP4" : "")
+            String what = template != null ? " по шаблону «" + escape(template.getName()) + "»" : "";
+            reply(chatId, "Принято" + what + (created.size() > 1 ? " — пакет из " + created.size() + " MP4" : "")
                     + ". " + position(first) + "\nГотовое видео придёт в этот чат.",
                     keyboard(List.of(List.of(button("Статус", "j:" + first.id()), button("Отменить", "c:" + first.id())))),
                     replyTo);
@@ -627,8 +627,10 @@ public class StudioBot {
             } else if (data.startsWith("d:")) {
                 onDraftChoice(owner, chatId, messageId, callbackId, data);
             } else if (data.startsWith("j:")) {
+                // Сначала разбор: на кривую кнопку Telegram должен получить «Кнопка устарела», а не пустой ответ
+                UUID id = UUID.fromString(data.substring(2));
                 client.answerCallback(callbackId, null);
-                card(owner, chatId, UUID.fromString(data.substring(2)), messageId);
+                card(owner, chatId, id, messageId);
             } else if (data.startsWith("c:")) {
                 studio.cancel(owner, UUID.fromString(data.substring(2)));
                 client.answerCallback(callbackId, "Задача отменена");

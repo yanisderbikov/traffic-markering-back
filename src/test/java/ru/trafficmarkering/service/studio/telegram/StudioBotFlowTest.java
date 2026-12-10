@@ -714,7 +714,7 @@ class StudioBotFlowTest {
         assertThat(settings.getValue().getBackground()).isEqualTo("blur");
         assertThat(inputs.getValue().sourceKey()).startsWith("studio/uploads/7/");
         Sent sent = lastSent();
-        assertThat(sent.text()).startsWith("Принято").endsWith("Перед вами в очереди: 3.\nГотовое видео придёт в этот чат.");
+        assertThat(sent.text()).isEqualTo("Принято. Перед вами в очереди: 3.\nГотовое видео придёт в этот чат.");
         assertThat(sent.replyTo()).isEqualTo(10L);
     }
 
@@ -772,6 +772,8 @@ class StudioBotFlowTest {
         bot.handle(callback("j:not-a-uuid"));
 
         verify(client, times(2)).answerCallback("cb", "Кнопка устарела");
+        // Пустой ответ до разбора съел бы «Кнопка устарела»: Telegram показывает только первый ответ
+        verify(client, never()).answerCallback("cb", null);
     }
 
     @Test

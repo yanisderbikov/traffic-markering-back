@@ -1,8 +1,12 @@
 package ru.trafficmarkering.it;
 
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Value;
 import ru.trafficmarkering.model.Role;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -12,6 +16,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 /** Регистрация и вход по коду из письма */
 class AuthBusinessTest extends BusinessTest {
+
+    @Value("${jwt.secret}")
+    private String jwtSecret;
 
     @Test
     void creatorRegistersAndSeesOwnCabinet() {
@@ -72,5 +79,13 @@ class AuthBusinessTest extends BusinessTest {
         getAs(superAdmin(), "/api/auth/me")
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.role").value("SUPER_ADMIN"));
+    }
+
+    @Test
+    void tokenWithRemovedRoleIsTreatedAsAnonymousNotServerError() {
+        String stale = Jwts.builder().subject(uniqueEmail("stale")).claim("role", "MARKETING_LEAD")
+                .signWith(Keys.hmacShaKeyFor(jwtSecret.getBytes(StandardCharsets.UTF_8))).compact();
+
+        getAs(stale, "/api/auth/me").andExpect(status().is4xxClientError());
     }
 }
