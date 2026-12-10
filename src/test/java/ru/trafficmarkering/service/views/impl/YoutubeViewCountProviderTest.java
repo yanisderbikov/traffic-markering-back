@@ -189,6 +189,95 @@ class YoutubeViewCountProviderTest {
         assertTrue(count.byCountry().isEmpty());
     }
 
+    @Test
+    void describesItselfAndNeedsApiKey() {
+        assertEquals(Platform.YOUTUBE_SHORTS, provider.platform());
+        assertEquals(ru.trafficmarkering.model.application.ViewSource.YOUTUBE_API, provider.source());
+        assertTrue(provider.isConfigured());
+        ReflectionTestUtils.setField(provider, "apiKey", " ");
+        assertFalse(provider.isConfigured());
+    }
+
+    @Test
+    void fetchViews_unparsableLinksAreSkippedWithoutRequests() {
+        assertTrue(provider.fetchViews(CREATOR_ID, List.of("https://vk.com/video1", "мусор")).isEmpty());
+        verify(httpClient, never()).getJson(any(), any(), any());
+    }
+
+    @Test
+    void fetchViews_skipsBrokenItemsAndQueriesInBatchesOfFifty() {
+        when(getterSocialAccount.getActiveByUserIdAndPlatform(CREATOR_ID, Platform.YOUTUBE_SHORTS))
+                .thenReturn(Optional.empty());
+        List<String> urls = new java.util.ArrayList<>();
+        for (int i = 0; i < 51; i++) {
+            urls.add("https://www.youtube.com/shorts/vid" + String.format("%08d", i));
+        }
+        when(httpClient.getJson(startsWith(DATA_API), isNull(), eq("YouTube")))
+                .thenReturn(Map.of("items", List.of("junk",
+                        Map.of("id", "vid00000000", "statistics", Map.of("viewCount", "10"),
+                                "snippet", Map.of("publishedAt", "не дата")),
+                        Map.of("id", "vid00000001", "statistics", Map.of()))))
+                .thenReturn(Map.of("items", List.of(
+                        Map.of("id", "vid00000050", "statistics", Map.of("viewCount", 7)))));
+
+        Map<String, ViewCount> result = provider.fetchViews(CREATOR_ID, urls);
+
+        assertEquals(java.util.Set.of(urls.get(0), urls.get(50)), result.keySet());
+        assertEquals(null, result.get(urls.get(0)).metrics().publishedAt());
+        assertEquals(7L, result.get(urls.get(50)).total());
+        ArgumentCaptor<String> requested = ArgumentCaptor.forClass(String.class);
+        verify(httpClient, times(2)).getJson(requested.capture(), isNull(), eq("YouTube"));
+        assertTrue(requested.getAllValues().get(0).contains("vid00000049"));
+        assertFalse(requested.getAllValues().get(0).contains("vid00000050"));
+        assertTrue(requested.getAllValues().get(1).contains("id=vid00000050&"));
+    }
+
+    @Test
+    void fetchViews_analyticsScopeButDeadTokenKeepsGeographyUnknown() {
+        when(getterSocialAccount.getActiveByUserIdAndPlatform(CREATOR_ID, Platform.YOUTUBE_SHORTS))
+                .thenReturn(Optional.of(account(DATA_SCOPE + " " + SocialAccount.YOUTUBE_ANALYTICS_SCOPE)));
+        when(socialTokenService.accessToken(CREATOR_ID, Platform.YOUTUBE_SHORTS)).thenReturn(Optional.empty());
+
+        ViewCount count = provider.fetchViews(CREATOR_ID, List.of(VIDEO_URL)).get(VIDEO_URL);
+
+        assertFalse(count.geographyKnown());
+        verify(httpClient, times(1)).getJson(any(), any(), any());
+    }
+
+    @Test
+    void fetchViews_retentionAndTrafficFailuresKeepCountries() {
+        linkAccountWithAnalytics();
+        when(httpClient.getJson(contains("dimensions=country"), eq(TOKEN), eq("YouTube")))
+                .thenReturn(Map.of("rows", List.of(List.of("RU", 10), List.of(" ", 3), List.of(5, 5))));
+        when(httpClient.getJson(contains("averageViewDuration"), eq(TOKEN), eq("YouTube")))
+                .thenThrow(new ResponseStatusException(HttpStatus.BAD_GATEWAY, "forbidden"));
+        when(httpClient.getJson(contains("insightTrafficSourceType"), eq(TOKEN), eq("YouTube")))
+                .thenThrow(new ResponseStatusException(HttpStatus.BAD_GATEWAY, "forbidden"));
+
+        ViewCount count = provider.fetchViews(CREATOR_ID, List.of(VIDEO_URL)).get(VIDEO_URL);
+
+        assertEquals(Map.of("RU", 10L), count.byCountry());
+        assertEquals(80L, count.metrics().likes());
+        assertEquals(null, count.metrics().avgViewPercentage());
+        assertEquals(null, count.metrics().trafficSources());
+    }
+
+    @Test
+    void fetchViews_retentionWithoutRowsOrSharesLeavesEngagement() {
+        linkAccountWithAnalytics();
+        when(httpClient.getJson(contains("dimensions="), eq(TOKEN), eq("YouTube"))).thenReturn(Map.of());
+        when(httpClient.getJson(contains("engagedViews"), eq(TOKEN), eq("YouTube")))
+                .thenReturn(Map.of("columnHeaders", List.of(Map.of("name", "views"), "junk",
+                                Map.of("name", "engagedViews")),
+                        "rows", List.of(List.of(1000, "x"))));
+
+        ViewCount count = provider.fetchViews(CREATOR_ID, List.of(VIDEO_URL)).get(VIDEO_URL);
+
+        assertEquals(null, count.metrics().engagedViews());
+        assertEquals(null, count.metrics().shares());
+        assertEquals(80L, count.metrics().likes());
+    }
+
     private void linkAccountWithAnalytics() {
         when(getterSocialAccount.getActiveByUserIdAndPlatform(CREATOR_ID, Platform.YOUTUBE_SHORTS))
                 .thenReturn(Optional.of(account(DATA_SCOPE + " " + SocialAccount.YOUTUBE_ANALYTICS_SCOPE)));
