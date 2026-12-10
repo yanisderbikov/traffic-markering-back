@@ -6,11 +6,11 @@ import java.util.List;
 
 @Schema(description = "Медианы по запущенным объявлениям площадки; пока объявлений нет — базовые значения")
 public record CampaignBenchmarkDTO(
-        @Schema(description = "Медианная ставка за 1000 просмотров, в копейках", example = "15000")
+        @Schema(description = "Медианная ставка за 1000 просмотров, в центах", example = "15000")
         long medianRatePerThousandKopecks,
-        @Schema(description = "Медианный бюджет объявления, в копейках", example = "10000000")
+        @Schema(description = "Медианный бюджет объявления, в центах", example = "10000000")
         long medianBudgetKopecks,
-        @Schema(description = "Минимальный бюджет, с которым объявление можно запустить, в копейках", example = "1000000")
+        @Schema(description = "Минимальный бюджет, с которым объявление можно запустить, в центах", example = "1000000")
         long minBudgetKopecks,
         @Schema(description = "Порог вывода объявления — не больше этого процента от его бюджета", example = "10")
         int maxPayoutBudgetPercent,

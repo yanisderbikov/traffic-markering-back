@@ -4,12 +4,13 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 
 /**
- * Все деньги в проекте — копейки в {@code long}. Этот класс нужен только на границах:
+ * Все деньги в проекте — доллары США в центах, {@code long}. В именах полей, колонок и методов исторически
+ * осталось «kopecks» — это те же центы. Этот класс нужен только на границах:
  * показать сумму человеку или разобрать введённую им строку.
  */
 public final class MoneyUtil {
 
-    /** Неразрывный пробел: «35 000 ₽» не должно переноситься по строке. */
+    /** Неразрывный пробел: «35 000 $» не должно переноситься по строке. */
     private static final String GROUP_SEPARATOR = "\u00A0";
 
     private MoneyUtil() {
@@ -22,15 +23,15 @@ public final class MoneyUtil {
                 .toPlainString();
     }
 
-    /** «3 000 ₽» или «2 999,50 ₽» — для сообщений пользователю. */
+    /** «3 000 $» или «2 999,50 $» — для сообщений пользователю. */
     public static String formatRubles(long kopecks) {
-        long rub = kopecks / 100;
-        long kop = Math.abs(kopecks % 100);
-        String grouped = Long.toString(rub).replaceAll("\\B(?=(\\d{3})+(?!\\d))", GROUP_SEPARATOR);
-        return kop == 0 ? grouped + GROUP_SEPARATOR + "₽" : grouped + String.format(",%02d", kop) + GROUP_SEPARATOR + "₽";
+        long dollars = kopecks / 100;
+        long cents = Math.abs(kopecks % 100);
+        String grouped = Long.toString(dollars).replaceAll("\\B(?=(\\d{3})+(?!\\d))", GROUP_SEPARATOR);
+        return cents == 0 ? grouped + GROUP_SEPARATOR + "$" : grouped + String.format(",%02d", cents) + GROUP_SEPARATOR + "$";
     }
 
-    /** Разбор суммы в рублях из строки («350», «350.5», «350,50») в копейки. */
+    /** Разбор суммы в долларах из строки («350», «350.5», «350,50») в центы. */
     public static long stringToKopecks(String value) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException("Сумма не может быть пустой");

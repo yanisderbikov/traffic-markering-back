@@ -9,7 +9,7 @@ public record CreatorRatingDetailDTO(
         int place,
         Long userId,
         String name,
-        @Schema(description = "Заработано за просмотры всего, копейки") long earnedKopecks,
+        @Schema(description = "Заработано за просмотры всего, центы") long earnedKopecks,
         @Schema(description = "Креаторов в рейтинге всего") int totalCreators,
         @Schema(description = "Последнее начисление, ISO-8601") String lastEarningAt,
         @Schema(description = "Заработок по объявлениям, больший сверху") List<CreatorCampaignEarningDTO> campaigns,

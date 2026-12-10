@@ -112,7 +112,7 @@ class EarningsServiceImplTest {
         // Базовые тесты — без окна удержания и с проверенным креатором; антифрод проверяется отдельно
         when(creatorTrustService.levelOf(any())).thenReturn(TrustLevel.TRUSTED);
         when(usdtRateService.current()).thenReturn(new UsdtRateDTO(
-                new BigDecimal("86.76"), new BigDecimal("86.73"), Instant.now().toString(), "Rapira"));
+                BigDecimal.ONE, BigDecimal.ONE, Instant.now().toString(), "fixed"));
         ReflectionTestUtils.setField(service, "holdDays", 0);
     }
 
@@ -132,7 +132,7 @@ class EarningsServiceImplTest {
         assertThat(detail.transaction().status()).isEqualTo("PENDING");
         assertThat(detail.transaction().amountKopecks()).isEqualTo(-5_000_00L);
         assertThat(detail.transfer().tronAddress()).isEqualTo(TRON);
-        assertThat(detail.transfer().usdtRate()).isEqualByComparingTo("86.76");
+        assertThat(detail.transfer().usdtRate()).isEqualByComparingTo("1");
         assertThat(detail.transfer().commissionKopecks()).isEqualTo(500_00L);
         assertThat(detail.transfer().transferKopecks()).isEqualTo(4_500_00L);
         assertThat(detail.transaction().source().label()).isEqualTo("Кошелёк креатора · Аня");
@@ -455,8 +455,8 @@ class EarningsServiceImplTest {
 
     @Test
     void creditAccruedPaysOnlyViewsOlderThanHoldWindow() {
-        // Ставка 100 ₽ за тысячу: неделю назад было 10 000 просмотров, сейчас 30 000 —
-        // созрело только 1 000 ₽, остальное подождёт
+        // Ставка 100 $ за тысячу: неделю назад было 10 000 просмотров, сейчас 30 000 —
+        // созрело только 1 000 $, остальное подождёт
         ReflectionTestUtils.setField(service, "holdDays", 7);
         Campaign campaign = campaign(100_00L);
         campaign.setRatePerThousandKopecks(100_00L);
@@ -532,7 +532,7 @@ class EarningsServiceImplTest {
 
     @Test
     void creditAccruedSnapshotWorkPaysBaseUntilBonusEarned() {
-        // «Ссылка и промокод»: 10 000 просмотров зафиксированы при подаче 8 дней назад, ставка 50 + 30 + 20 ₽.
+        // «Ссылка и промокод»: 10 000 просмотров зафиксированы при подаче 8 дней назад, ставка 50 + 30 + 20 $.
         // Ссылка подтверждена, но срок размещения не кончился, промокод ждёт проверки — в кошелёк только база
         ReflectionTestUtils.setField(service, "holdDays", 7);
         Campaign campaign = campaign(100_00L);

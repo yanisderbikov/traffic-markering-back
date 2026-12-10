@@ -43,7 +43,7 @@ public class CampaignTopic {
     @Column(name = "normalized_name", nullable = false, unique = true, length = 64)
     private String normalizedName;
 
-    /** Средняя ставка за 1000 просмотров, в копейках; null — неизвестна */
+    /** Средняя ставка за 1000 просмотров, в центах; null — неизвестна */
     @Column(name = "average_rate_per_thousand_kopecks")
     private Long averageRatePerThousandKopecks;
 

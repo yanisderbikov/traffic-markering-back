@@ -10,8 +10,8 @@ public record PartnerRewardDTO(
         @Schema(description = "Кто из приглашённых принёс начисление") String referralName,
         @Schema(description = "Операция приглашённого: TOP_UP или WITHDRAWAL") String sourceType,
         @Schema(description = "Человекочитаемая операция", example = "Пополнение") String sourceTypeDescription,
-        @Schema(description = "Комиссия платформы с операции, в копейках") long commissionKopecks,
-        @Schema(description = "Доля партнёра, в копейках") long rewardKopecks,
+        @Schema(description = "Комиссия платформы с операции, в центах") long commissionKopecks,
+        @Schema(description = "Доля партнёра, в центах") long rewardKopecks,
         String createdAt
 ) {
     public static PartnerRewardDTO from(ReferralReward reward) {

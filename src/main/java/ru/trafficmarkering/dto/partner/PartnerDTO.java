@@ -14,7 +14,7 @@ public record PartnerDTO(
         @Schema(description = "Доля партнёра от комиссии платформы с приглашённых, %", example = "10") BigDecimal partnerSharePercent,
         @Schema(description = "Сколько рекламодателей зарегистрировалось по приглашению") int invitedCount,
         @Schema(description = "Сколько из них уже принесли вознаграждение") int activeCount,
-        @Schema(description = "Заработано за всё время, в копейках") long earnedKopecks,
+        @Schema(description = "Заработано за всё время, в центах") long earnedKopecks,
         @Schema(description = "Приглашённые рекламодатели, новые сверху") List<PartnerReferralDTO> referrals,
         @Schema(description = "Последние начисления, новые сверху") List<PartnerRewardDTO> rewards
 ) {

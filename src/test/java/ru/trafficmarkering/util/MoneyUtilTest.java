@@ -7,7 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 class MoneyUtilTest {
 
-    /** Разряды разделяет неразрывный пробел — иначе «35 000 ₽» рвётся по строке. */
+    /** Разряды разделяет неразрывный пробел — иначе «35 000 $» рвётся по строке. */
     private static final String NBSP = "\u00A0";
 
     @Test
@@ -19,10 +19,10 @@ class MoneyUtilTest {
 
     @Test
     void formatRubles_groupsThousandsAndKeepsKopecks() {
-        assertEquals("3" + NBSP + "000" + NBSP + "₽", MoneyUtil.formatRubles(3_000_00));
-        assertEquals("500" + NBSP + "₽", MoneyUtil.formatRubles(500_00));
-        assertEquals("1" + NBSP + "234" + NBSP + "567" + NBSP + "₽", MoneyUtil.formatRubles(1_234_567_00));
-        assertEquals("2" + NBSP + "999,50" + NBSP + "₽", MoneyUtil.formatRubles(2_999_50));
+        assertEquals("3" + NBSP + "000" + NBSP + "$", MoneyUtil.formatRubles(3_000_00));
+        assertEquals("500" + NBSP + "$", MoneyUtil.formatRubles(500_00));
+        assertEquals("1" + NBSP + "234" + NBSP + "567" + NBSP + "$", MoneyUtil.formatRubles(1_234_567_00));
+        assertEquals("2" + NBSP + "999,50" + NBSP + "$", MoneyUtil.formatRubles(2_999_50));
     }
 
     @Test
@@ -35,7 +35,7 @@ class MoneyUtilTest {
 
     @Test
     void stringToKopecks_roundsToKopeck() {
-        // Третий знак после запятой в рублях не бывает: округляем к ближайшей копейке
+        // Третьего знака после запятой в долларах не бывает: округляем к ближайшему центу
         assertEquals(1_00, MoneyUtil.stringToKopecks("0.999"));
         assertEquals(1, MoneyUtil.stringToKopecks("0.005"));
     }

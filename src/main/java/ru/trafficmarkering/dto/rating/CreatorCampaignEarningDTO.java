@@ -7,7 +7,7 @@ import ru.trafficmarkering.service.rating.CreatorRatingSnapshot.CampaignEarning;
 public record CreatorCampaignEarningDTO(
         @Schema(description = "Публичный номер объявления; null — объявление удалено") String campaignPublicId,
         String campaignTitle,
-        @Schema(description = "Заработано по объявлению, копейки") long earnedKopecks,
+        @Schema(description = "Заработано по объявлению, центы") long earnedKopecks,
         @Schema(description = "Сколько было начислений") int accruals,
         @Schema(description = "Последнее начисление, ISO-8601") String lastEarningAt
 ) {

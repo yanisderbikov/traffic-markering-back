@@ -9,7 +9,7 @@ public record CreatorRatingRowDTO(
         @Schema(description = "Место, с единицы") int place,
         @Schema(description = "ID пользователя-креатора: ведёт на его страницу в рейтинге") Long userId,
         @Schema(description = "Отображаемое имя из профиля, иначе имя учётной записи") String name,
-        @Schema(description = "Заработано за просмотры всего, копейки") long earnedKopecks,
+        @Schema(description = "Заработано за просмотры всего, центы") long earnedKopecks,
         @Schema(description = "По скольким объявлениям были начисления") int campaignsCount
 ) {
     public static CreatorRatingRowDTO from(CreatorStanding standing) {

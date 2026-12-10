@@ -104,12 +104,12 @@ class CampaignTopicServiceImpl implements CampaignTopicService {
                 byCampaigns ? rates.campaigns() : 0L, recommended(average));
     }
 
-    /** Средняя + 5%, до целого рубля: 200 ₽ → 210 ₽, 143 ₽ → 150,15 ₽ → 150 ₽. */
+    /** Средняя + 5%, до цента: 2 $ → 2,10 $, 1,43 $ → 1,5015 $ → 1,50 $. */
     static Long recommended(Long average) {
         if (average == null || average <= 0) {
             return null;
         }
-        return Math.round(average * (100 + RECOMMENDED_MARKUP_PERCENT) / 100.0 / 100.0) * 100;
+        return Math.round(average * (100 + RECOMMENDED_MARKUP_PERCENT) / 100.0);
     }
 
     /**

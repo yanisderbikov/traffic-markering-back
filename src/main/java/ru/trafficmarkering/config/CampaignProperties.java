@@ -11,12 +11,13 @@ import org.springframework.context.annotation.Configuration;
 @Setter
 public class CampaignProperties {
 
-    private long minBudgetRub = 10_000;
+    /** Минимальный бюджет для запуска объявления, в долларах */
+    private long minBudgetUsd = 100;
 
     private int maxPayoutBudgetPercent = 10;
 
     public long minBudgetKopecks() {
-        return minBudgetRub * 100;
+        return minBudgetUsd * 100;
     }
 
     public long maxMinPayoutKopecks(long budgetKopecks) {

@@ -47,7 +47,7 @@ public class CampaignController {
     private final CampaignTopicService campaignTopicService;
 
     @Operation(summary = "Мои объявления",
-            description = "Объявления текущего заказчика, новые сверху; суммы в копейках",
+            description = "Объявления текущего заказчика, новые сверху; суммы в центах",
             security = @SecurityRequirement(name = "Bearer"))
     @GetMapping
     public ResponseEntity<List<CampaignDTO>> myCampaigns() {
@@ -55,7 +55,7 @@ public class CampaignController {
     }
 
     @Operation(summary = "Создать объявление",
-            description = "Ставка и бюджет в копейках; platforms — с каких площадок принимаются ролики; "
+            description = "Ставка и бюджет в центах; platforms — с каких площадок принимаются ролики; "
                     + "статус можно не передавать — тогда объявление создаётся черновиком; "
                     + "второй незаконченный черновик создать нельзя — 409",
             security = @SecurityRequirement(name = "Bearer"))
@@ -77,8 +77,8 @@ public class CampaignController {
 
     @Operation(summary = "Медианы ставки и бюджета, минимальный бюджет, тематики",
             description = "Медианная ставка за 1000 просмотров и медианный бюджет по всем запущенным объявлениям, "
-                    + "в копейках; пока таких объявлений нет — 150 ₽ и 100 000 ₽. "
-                    + "Минимальный бюджет для запуска объявления, в копейках (настройка CAMPAIGN_MIN_BUDGET_RUB). "
+                    + "в центах; пока таких объявлений нет — 1,75 $ и 1 000 $. "
+                    + "Минимальный бюджет для запуска объявления, в центах (настройка CAMPAIGN_MIN_BUDGET_USD). "
                     + "Сколько процентов бюджета может составлять порог вывода (настройка CAMPAIGN_MAX_PAYOUT_BUDGET_PERCENT). "
                     + "Плюс до 10 самых популярных тематик со средней ставкой за 1000 просмотров по каждой",
             security = @SecurityRequirement(name = "Bearer"))

@@ -46,7 +46,7 @@ public class CampaignCreateUpdateRequestDTO {
     private String topic;
 
     @Positive(message = "Ставка должна быть больше нуля")
-    @Schema(description = "Ставка за 1000 просмотров, в копейках; обязательна для запуска", example = "35000")
+    @Schema(description = "Ставка за 1000 просмотров, в центах; обязательна для запуска", example = "35000")
     private Long ratePerThousandKopecks;
 
     @Valid
@@ -57,11 +57,11 @@ public class CampaignCreateUpdateRequestDTO {
     private List<CampaignContentRateDTO> contentRates;
 
     @PositiveOrZero(message = "Бюджет не может быть отрицательным")
-    @Schema(description = "Выделенный бюджет, в копейках; обязателен для запуска", example = "5000000")
+    @Schema(description = "Выделенный бюджет, в центах; обязателен для запуска", example = "5000000")
     private Long budgetKopecks;
 
     @Positive(message = "Порог вывода должен быть больше нуля")
-    @Schema(description = "С какой накопленной по объявлению суммы креатор может выводить заработанное, в копейках; "
+    @Schema(description = "С какой накопленной по объявлению суммы креатор может выводить заработанное, в центах; "
             + "обязателен для запуска", example = "300000")
     private Long minPayoutKopecks;
 
@@ -114,12 +114,12 @@ public class CampaignCreateUpdateRequestDTO {
     private String promoBenefit;
 
     @PositiveOrZero(message = "Надбавка за ссылку не может быть отрицательной")
-    @Schema(description = "SNAPSHOT: надбавка к базовой ставке за ссылку в профиле, в копейках за 1000 просмотров; "
+    @Schema(description = "SNAPSHOT: надбавка к базовой ставке за ссылку в профиле, в центах за 1000 просмотров; "
             + "0 или null — не предлагается", example = "30000")
     private Long linkBonusPerThousandKopecks;
 
     @PositiveOrZero(message = "Надбавка за промокод не может быть отрицательной")
-    @Schema(description = "SNAPSHOT: надбавка к базовой ставке за промокод в закрепе, в копейках за 1000 просмотров; "
+    @Schema(description = "SNAPSHOT: надбавка к базовой ставке за промокод в закрепе, в центах за 1000 просмотров; "
             + "0 или null — не предлагается", example = "20000")
     private Long promoBonusPerThousandKopecks;
 
@@ -129,7 +129,7 @@ public class CampaignCreateUpdateRequestDTO {
     private Integer placementRetentionDays;
 
     @Positive(message = "Потолок за ролик должен быть больше нуля")
-    @Schema(description = "SNAPSHOT: потолок вознаграждения за один ролик, в копейках; null — без потолка",
+    @Schema(description = "SNAPSHOT: потолок вознаграждения за один ролик, в центах; null — без потолка",
             example = "1000000")
     private Long maxRewardPerVideoKopecks;
 

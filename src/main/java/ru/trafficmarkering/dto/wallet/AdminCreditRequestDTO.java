@@ -17,13 +17,13 @@ import lombok.NoArgsConstructor;
 @Schema(description = "Зачисление админом на кошелёк пользователя без перевода (только dev)")
 public class AdminCreditRequestDTO {
 
-    /** Миллиард рублей — чтобы сумма с остатком не переполнила long */
+    /** Миллиард долларов — чтобы сумма с остатком не переполнила long */
     public static final long MAX_KOPECKS = 100_000_000_000L;
 
     @NotNull(message = "Сумма обязательна")
     @Positive(message = "Сумма должна быть больше нуля")
-    @Max(value = MAX_KOPECKS, message = "Не больше миллиарда рублей за раз")
-    @Schema(description = "Сумма в копейках", requiredMode = Schema.RequiredMode.REQUIRED, example = "5000000")
+    @Max(value = MAX_KOPECKS, message = "Не больше миллиарда долларов за раз")
+    @Schema(description = "Сумма в центах", requiredMode = Schema.RequiredMode.REQUIRED, example = "5000000")
     private Long amountKopecks;
 
     @Size(max = 500, message = "Комментарий не длиннее 500 символов")

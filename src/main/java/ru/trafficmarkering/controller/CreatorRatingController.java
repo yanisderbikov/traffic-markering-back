@@ -28,7 +28,7 @@ public class CreatorRatingController {
     private final CreatorRatingService creatorRatingService;
 
     @Operation(summary = "Топ креаторов",
-            description = "Первые места рейтинга для плашки на главной; limit от 1 до 10, суммы в копейках",
+            description = "Первые места рейтинга для плашки на главной; limit от 1 до 10, суммы в центах",
             security = @SecurityRequirement(name = "Bearer"))
     @GetMapping("/top")
     public ResponseEntity<CreatorRatingTopDTO> ratingTop(@RequestParam(name = "limit", defaultValue = "3") int limit) {

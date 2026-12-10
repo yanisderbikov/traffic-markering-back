@@ -6,7 +6,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 public record PartnerReferralDTO(
         @Schema(description = "Имя рекламодателя") String name,
         @Schema(description = "Когда зарегистрировался, ISO-8601") String joinedAt,
-        @Schema(description = "Сколько партнёр заработал на нём, в копейках") long earnedKopecks,
+        @Schema(description = "Сколько партнёр заработал на нём, в центах") long earnedKopecks,
         @Schema(description = "Сколько начислений он принёс") int rewardsCount
 ) {
 }

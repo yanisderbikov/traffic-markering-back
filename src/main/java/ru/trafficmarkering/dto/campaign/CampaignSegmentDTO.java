@@ -15,7 +15,7 @@ public record CampaignSegmentDTO(
         int minCampaignsCount,
         CampaignSegmentMetricDTO rate,
         CampaignSegmentMetricDTO budget,
-        @Schema(description = "Средняя рыночная ставка за 1000 просмотров по тематике, в копейках; "
+        @Schema(description = "Средняя рыночная ставка за 1000 просмотров по тематике, в центах; "
                 + "null — неизвестна: тематику добавил заказчик", example = "20000")
         Long marketRatePerThousandKopecks,
         @Schema(description = "На сколько процентов ставка выше рыночной по тематике, со знаком; null — не с чем сравнить",
