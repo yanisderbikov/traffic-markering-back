@@ -98,4 +98,77 @@ class ScrapeCreatorsClientTest {
                 .isInstanceOf(ScrapeCreatorsException.class);
         assertThat(rawQuery.get()).isNull();
     }
+
+    @Test
+    void rejectedKeyKeepsStatusAndCompactReason() {
+        status = 401;
+        body = "{\"message\":   \"Invalid\n API key\"}";
+
+        assertThatThrownBy(() -> client("k").get("/v1/tiktok/profile", Map.of("handle", "a")))
+                .isInstanceOfSatisfying(ScrapeCreatorsException.class, e -> {
+                    assertThat(e.status()).isEqualTo(401);
+                    assertThat(e.fatal()).isTrue();
+                    assertThat(e.getMessage()).isEqualTo("{\"message\": \"Invalid API key\"}");
+                });
+    }
+
+    @Test
+    void forbiddenWithoutBodyAndLongErrorsAreTrimmed() {
+        status = 403;
+        body = "";
+        assertThatThrownBy(() -> client("k").get("/v1/tiktok/profile", Map.of("handle", "a")))
+                .isInstanceOfSatisfying(ScrapeCreatorsException.class, e -> {
+                    assertThat(e.status()).isEqualTo(403);
+                    assertThat(e.getMessage()).isEqualTo("без описания");
+                    assertThat(e.fatal()).isFalse();
+                });
+
+        status = 400;
+        body = "x".repeat(400);
+        assertThatThrownBy(() -> client("k").get("/v1/tiktok/profile", Map.of("handle", "a")))
+                .isInstanceOfSatisfying(ScrapeCreatorsException.class, e -> {
+                    assertThat(e.badInput()).isTrue();
+                    assertThat(e.getMessage()).hasSize(301).endsWith("…");
+                });
+    }
+
+    @Test
+    void emptyOrGenericFailureBody() {
+        body = "{}";
+        assertThatThrownBy(() -> client("k").get("/v1/tiktok/profile", Map.of("handle", "a")))
+                .isInstanceOfSatisfying(ScrapeCreatorsException.class, e -> {
+                    assertThat(e.status()).isEqualTo(502);
+                    assertThat(e.getMessage()).isEqualTo("ScrapeCreators вернул пустой ответ");
+                });
+
+        body = "{\"success\":false}";
+        assertThatThrownBy(() -> client("k").get("/v1/tiktok/profile", Map.of("handle", "a")))
+                .isInstanceOfSatisfying(ScrapeCreatorsException.class, e -> {
+                    assertThat(e.status()).isEqualTo(422);
+                    assertThat(e.getMessage()).isEqualTo("ScrapeCreators не смог получить данные");
+                });
+    }
+
+    @Test
+    void nullParametersAreSkipped() {
+        java.util.Map<String, String> params = new java.util.HashMap<>();
+        params.put("handle", "a");
+        params.put("cursor", null);
+
+        client("k").get("/v1/tiktok/profile", params);
+
+        assertThat(rawQuery.get()).isEqualTo("handle=a");
+    }
+
+    @Test
+    void unreachableServerIsStatusZero() {
+        ScrapeCreatorsClient dead = client("k");
+        server.stop(0);
+
+        assertThatThrownBy(() -> dead.get("/v1/tiktok/profile", Map.of("handle", "a")))
+                .isInstanceOfSatisfying(ScrapeCreatorsException.class, e -> {
+                    assertThat(e.status()).isZero();
+                    assertThat(e.getMessage()).startsWith("ScrapeCreators не ответил: ");
+                });
+    }
 }

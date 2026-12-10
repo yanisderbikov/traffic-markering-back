@@ -290,4 +290,150 @@ class TelegramAuthServiceTest {
         assertThat(service.attach(result.secret(), owner)).isEqualTo("@anya");
         assertThat(identity.userOf(555L)).contains(owner);
     }
+
+    @Test
+    void startFailsWithoutBotOrWithStaffRole() {
+        assertThatThrownBy(() -> service.start(Role.ADMIN, null, null))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode().value()).isEqualTo(400));
+        when(botInfo.username()).thenReturn(null);
+        assertThatThrownBy(() -> service.start(null, null, null))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode().value()).isEqualTo(503));
+    }
+
+    @Test
+    void startTrimsClientInfoAndBlankReferral() {
+        var start = service.start(Role.CUSTOMER, "  ", "x".repeat(300));
+        TelegramAuth auth = authStore.get(idOf(start.url()));
+        assertThat(auth.getClientInfo()).hasSize(255);
+        assertThat(auth.getReferralCode()).isNull();
+        assertThat(service.start(Role.CUSTOMER, " PARTNER1 ", null).url()).isNotBlank();
+        assertThat(authStore.values()).extracting(TelegramAuth::getReferralCode).contains("PARTNER1");
+    }
+
+    @Test
+    void unknownSecretPollsAsExpired() {
+        assertThat(service.poll("nope").status()).isEqualTo("EXPIRED");
+    }
+
+    @Test
+    void confirmedLoginExpiresIfTelegramWasUnlinkedMeanwhile() {
+        User owner = emailUser();
+        var start = service.start(null, null, null);
+        var opened = service.openFromSite(idOf(start.url()), tg);
+        service.decide(opened.authId(), "ok", tg);
+        identity.detach(owner);
+
+        assertThat(service.poll(start.secret()).status()).isEqualTo("EXPIRED");
+        assertThat(authStore.get(opened.authId()).getStatus())
+                .isEqualTo(ru.trafficmarkering.model.auth.TelegramAuthStatus.DONE);
+    }
+
+    @Test
+    void expiredOrUnknownSiteLinkIsExpiredInBot() {
+        assertThat(service.openFromSite("missing", tg).step()).isEqualTo(Step.EXPIRED);
+        var start = service.start(null, null, null);
+        authStore.get(idOf(start.url())).setExpiresAt(java.time.Instant.now().minusSeconds(1));
+        assertThat(service.openFromSite(idOf(start.url()), tg).step()).isEqualTo(Step.EXPIRED);
+        assertThat(service.decide(idOf(start.url()), "ok", tg).step()).isEqualTo(Step.EXPIRED);
+        assertThat(service.decide("missing", "ok", tg).step()).isEqualTo(Step.EXPIRED);
+    }
+
+    @Test
+    void haveAccountWithLinkedTelegramJustLogsIn() {
+        User owner = emailUser();
+        var start = service.start(null, null, null);
+        var opened = service.openFromSite(idOf(start.url()), tg);
+
+        var step = service.decide(opened.authId(), "have", tg);
+
+        assertThat(step.step()).isEqualTo(Step.SITE_LOGGED_IN);
+        assertThat(step.user()).isEqualTo(owner);
+    }
+
+    @Test
+    void haveAccountFromBotGivesEmailLinkThatAttachesAfterLogin() {
+        var step = service.openFromBot(tg, null);
+        var link = service.decide(step.authId(), "have", tg);
+        assertThat(link.step()).isEqualTo(Step.EMAIL_LINK);
+        assertThat(link.url()).startsWith("https://site.example/auth/telegram#");
+
+        User owner = users.save(User.builder().username("boss@example.com").name("Босс").role(Role.CUSTOMER).build());
+        String secret = link.url().substring(link.url().indexOf('#') + 1);
+        assertThat(service.attach(secret, owner)).isEqualTo("@anya");
+        assertThat(identity.userOf(555L)).contains(owner);
+    }
+
+    @Test
+    void unknownBotActionExpires() {
+        var step = service.openFromBot(tg, null);
+        assertThat(service.decide(step.authId(), "hack", tg).step()).isEqualTo(Step.EXPIRED);
+    }
+
+    @Test
+    void newAccountGetsTelegramNickAsProfileContact() {
+        ru.trafficmarkering.model.profile.CreatorProfile creatorProfile = new ru.trafficmarkering.model.profile.CreatorProfile();
+        when(creatorProfiles.getByUserId(any())).thenReturn(Optional.of(creatorProfile));
+        service.decide(service.openFromBot(tg, null).authId(), "cr", tg);
+        assertThat(creatorProfile.getTelegram()).isEqualTo("@anya");
+        verify(creatorProfileSaver).save(creatorProfile);
+
+        ru.trafficmarkering.model.profile.CustomerProfile customerProfile = new ru.trafficmarkering.model.profile.CustomerProfile();
+        customerProfile.setTelegram("@already");
+        when(customerProfiles.getByUserId(any())).thenReturn(Optional.of(customerProfile));
+        TgUser other = new TgUser(888L, "boss", "Босс", null);
+        service.decide(service.openFromBot(other, null).authId(), "cu", other);
+        assertThat(customerProfile.getTelegram()).isEqualTo("@already");
+        org.mockito.Mockito.verify(customerProfileSaver, org.mockito.Mockito.never()).save(any());
+
+        ru.trafficmarkering.model.profile.CustomerProfile fresh = new ru.trafficmarkering.model.profile.CustomerProfile();
+        when(customerProfiles.getByUserId(any())).thenReturn(Optional.of(fresh));
+        TgUser third = new TgUser(999L, "third", null, null);
+        service.decide(service.openFromBot(third, null).authId(), "cu", third);
+        assertThat(fresh.getTelegram()).isEqualTo("@third");
+        verify(customerProfileSaver).save(fresh);
+    }
+
+    @Test
+    void newAccountWithoutTelegramNickKeepsProfileUntouched() {
+        TgUser noNick = new TgUser(556L, null, "Без", "Ника");
+        var created = service.decide(service.openFromBot(noNick, null).authId(), "cr", noNick);
+        assertThat(created.user().getName()).isEqualTo("Без Ника");
+        org.mockito.Mockito.verifyNoInteractions(creatorProfiles, customerProfiles);
+    }
+
+    @Test
+    void cleanupRemovesDayOldAttempts() {
+        when(auths.deleteExpiredBefore(any())).thenReturn(3, 0);
+        service.cleanup();
+        service.cleanup();
+        verify(auths, org.mockito.Mockito.times(2)).deleteExpiredBefore(org.mockito.ArgumentMatchers.argThat(
+                before -> before.isBefore(java.time.Instant.now().minus(java.time.Duration.ofHours(23)))));
+    }
+
+    @Test
+    void reattachingSameTelegramOnlyRefreshesNickname() {
+        User owner = emailUser();
+        identity.attach(owner, 555L, "anya_new");
+        assertThat(identity.linkOf(owner.getId()).orElseThrow().getTelegramUsername()).isEqualTo("anya_new");
+    }
+
+    @Test
+    void telegramOnlyAccountCannotSwitchToAnotherTelegram() {
+        User tgOnly = service.decide(service.openFromBot(tg, null).authId(), "cr", tg).user();
+        assertThatThrownBy(() -> identity.attach(tgOnly, 777L, "evil"))
+                .isInstanceOf(ResponseStatusException.class).hasMessageContaining("через другой Telegram");
+    }
+
+    @Test
+    void emailAccountCanDetachTelegram() {
+        User owner = emailUser();
+        identity.detach(owner);
+        assertThat(identity.linkOf(owner.getId())).isEmpty();
+        assertThat(identity.userOf(555L)).isEmpty();
+        // Без профиля отвязывать нечего — и не падаем
+        User bare = users.save(User.builder().username("x@example.com").name("X").role(Role.CREATOR).build());
+        identity.detach(bare);
+    }
 }
