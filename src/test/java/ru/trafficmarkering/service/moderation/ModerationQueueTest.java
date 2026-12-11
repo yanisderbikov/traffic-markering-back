@@ -1,0 +1,884 @@
+package ru.trafficmarkering.service.moderation;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.http.HttpStatus;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.config.ModerationProperties;
+import ru.trafficmarkering.dto.application.ApplicationStatusUpdateRequestDTO;
+import ru.trafficmarkering.model.User;
+import ru.trafficmarkering.model.application.Application;
+import ru.trafficmarkering.model.application.ApplicationStatus;
+import ru.trafficmarkering.model.application.Platform;
+import ru.trafficmarkering.model.campaign.Campaign;
+import ru.trafficmarkering.model.moderation.ModerationAssignment;
+import ru.trafficmarkering.model.moderation.ModerationAssignment.Status;
+import ru.trafficmarkering.model.moderation.Moderator;
+import ru.trafficmarkering.repository.GetterApplication;
+import ru.trafficmarkering.repository.ModerationAssignmentRepository;
+import ru.trafficmarkering.repository.ModeratorRepository;
+import ru.trafficmarkering.service.application.ApplicationService;
+import ru.trafficmarkering.service.studio.telegram.TelegramClient;
+import ru.trafficmarkering.service.studio.telegram.TelegramClient.TelegramException;
+
+import java.nio.file.Path;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.within;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.contains;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.timeout;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
+
+/** Очередь модерации: раздача, просрочка, отправка в Telegram и решения менеджера — без базы и сети */
+class ModerationQueueTest {
+
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final long CHAT = 500L;
+    private static final long TG = 100L;
+
+    private final ModerationProperties properties = new ModerationProperties();
+    private final ModerationTelegram telegram = mock(ModerationTelegram.class);
+    private final TelegramClient client = mock(TelegramClient.class);
+    private final ModerationVideoFetcher fetcher = mock(ModerationVideoFetcher.class);
+    private final ModeratorRepository moderators = mock(ModeratorRepository.class);
+    private final ModerationAssignmentRepository assignments = mock(ModerationAssignmentRepository.class);
+    private final GetterApplication applications = mock(GetterApplication.class);
+    private final ApplicationService applicationService = mock(ApplicationService.class);
+    private ModerationQueue queue;
+
+    /** Транзакция без базы: колбэк просто выполняется */
+    static class DirectTx extends TransactionTemplate {
+        @Override
+        public <T> T execute(TransactionCallback<T> action) {
+            return action.doInTransaction(new SimpleTransactionStatus());
+        }
+    }
+
+    @BeforeEach
+    void setUp() {
+        when(telegram.client()).thenReturn(client);
+        // фоновый kick() ничего не раздаёт, пока тест сам не включит бота
+        when(telegram.enabled()).thenReturn(false);
+        queue = new ModerationQueue(properties, telegram, fetcher, moderators, assignments, applications,
+                applicationService, new DirectTx());
+    }
+
+    @AfterEach
+    void tearDown() {
+        queue.stop();
+    }
+
+    // ───────── фикстуры ─────────
+
+    private static Moderator moderator() {
+        return Moderator.builder().id(7L).username("ivan_moder").telegramId(TG).chatId(CHAT)
+                .utcOffset("+00:00").workFrom(0).workTo(0).build();
+    }
+
+    private static Application application(UUID id, ApplicationStatus status) {
+        Campaign campaign = Campaign.builder().title("Летняя кампания").description("Снять обзор продукта")
+                .ratePerThousandKopecks(15_000L).build();
+        return Application.builder().id(id).publicId("A1B2C3D4").campaign(campaign)
+                .creator(User.builder().name("Аня").build()).platform(Platform.TIKTOK)
+                .videoUrl("https://www.tiktok.com/@anya/video/1").status(status).build();
+    }
+
+    private static ModerationAssignment assignment(Moderator moderator, UUID applicationId) {
+        Instant now = Instant.now();
+        return ModerationAssignment.builder().id(11L).applicationId(applicationId).applicationPublicId("A1B2C3D4")
+                .moderator(moderator).status(Status.ACTIVE).chatId(CHAT).messageId(42L).withVideo(true)
+                .assignedAt(now.minus(Duration.ofMinutes(5))).expiresAt(now.plus(Duration.ofMinutes(25))).build();
+    }
+
+    private static JsonNode message(String json) {
+        try {
+            return JSON.readTree(json);
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private ModerationQueue.Claim claim(String fileId) {
+        ModerationCard.Data card = ModerationCard.Data.of(application(UUID.randomUUID(), ApplicationStatus.PENDING));
+        return new ModerationQueue.Claim(11L, CHAT, ZoneOffset.UTC, card, Platform.TIKTOK,
+                "https://www.tiktok.com/@anya/video/1", fileId);
+    }
+
+    /** Висящие заявки — только эта, свободных менеджеров нет: tick() лишь проверяет её */
+    private void onlyReview(ModerationAssignment active) {
+        when(telegram.enabled()).thenReturn(true);
+        when(assignments.findByStatus(Status.ACTIVE)).thenReturn(List.of(active));
+        when(assignments.findById(active.getId())).thenReturn(Optional.of(active));
+    }
+
+    // ───────── диспетчер: висящие заявки ─────────
+
+    @Test
+    @DisplayName("Бот не настроен — диспетчер ничего не трогает")
+    void disabledBotDoesNothing() {
+        queue.scheduled();
+        verifyNoInteractions(assignments, moderators, client);
+    }
+
+    @Test
+    @DisplayName("Креатор отозвал ролик — заявка снята, карточка удалена, менеджеру пояснение")
+    void withdrawnApplicationCancelsAssignment() {
+        ModerationAssignment active = assignment(moderator(), null);
+        onlyReview(active);
+
+        queue.tick();
+
+        assertThat(active.getStatus()).isEqualTo(Status.CANCELLED);
+        assertThat(active.getClosedAt()).isNotNull();
+        verify(client).deleteMessage(CHAT, 42L);
+        verify(client).sendMessage(eq(CHAT), contains("Креатор отозвал ролик"), isNull(), isNull());
+    }
+
+    @Test
+    @DisplayName("Ролик решили на сайте — карточка с видео закрывается пометкой, без нового сообщения")
+    void decidedOnSiteClosesVideoCard() {
+        UUID id = UUID.randomUUID();
+        ModerationAssignment active = assignment(moderator(), id);
+        onlyReview(active);
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.APPROVED)));
+        when(client.editCaption(eq(CHAT), eq(42L), anyString(), isNull())).thenReturn(false);
+
+        queue.tick();
+
+        assertThat(active.getStatus()).isEqualTo(Status.CANCELLED);
+        ArgumentCaptor<String> caption = ArgumentCaptor.forClass(String.class);
+        verify(client).editCaption(eq(CHAT), eq(42L), caption.capture(), isNull());
+        assertThat(caption.getValue()).endsWith("ℹ️ Решено на сайте").doesNotContain("Ответьте до");
+        // подпись не поменялась — хотя бы кнопки убираем
+        verify(client).editMarkup(CHAT, 42L, null);
+        verify(client, never()).sendMessage(anyLong(), anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("Ролик решили на сайте — текстовая карточка правится без кнопок")
+    void decidedOnSiteClosesTextCard() {
+        UUID id = UUID.randomUUID();
+        ModerationAssignment active = assignment(moderator(), id);
+        active.setWithVideo(false);
+        onlyReview(active);
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.REJECTED)));
+
+        queue.tick();
+
+        assertThat(active.getStatus()).isEqualTo(Status.CANCELLED);
+        verify(client).editMessage(eq(CHAT), eq(42L), contains("Решено на сайте"),
+                eq(TelegramClient.keyboard(List.of())));
+    }
+
+    @Test
+    @DisplayName("Заявку решили на сайте, а карточка ещё не ушла — в Telegram ничего не удаляем")
+    void decidedOnSiteBeforeSendTouchesNothing() {
+        UUID id = UUID.randomUUID();
+        ModerationAssignment active = assignment(moderator(), id);
+        active.setMessageId(null);
+        active.setChatId(null);
+        onlyReview(active);
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.APPROVED)));
+
+        queue.tick();
+
+        assertThat(active.getStatus()).isEqualTo(Status.CANCELLED);
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    @DisplayName("Отозванный ролик без отправленной карточки — только пояснение менеджеру")
+    void withdrawnBeforeSendOnlyNotifies() {
+        ModerationAssignment active = assignment(moderator(), null);
+        active.setMessageId(null);
+        onlyReview(active);
+
+        queue.tick();
+
+        verify(client, never()).deleteMessage(anyLong(), anyLong());
+        verify(client).sendMessage(eq(CHAT), contains("отозвал"), isNull(), isNull());
+    }
+
+    @Test
+    @DisplayName("Заявка взята, но не ушла в Telegram за 10 минут — освобождается как FAILED")
+    void unsentAssignmentFailsAfterTimeout() {
+        UUID id = UUID.randomUUID();
+        ModerationAssignment active = assignment(moderator(), id);
+        active.setMessageId(null);
+        active.setAssignedAt(Instant.now().minus(Duration.ofMinutes(11)));
+        onlyReview(active);
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.PENDING)));
+
+        queue.tick();
+
+        assertThat(active.getStatus()).isEqualTo(Status.FAILED);
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    @DisplayName("Свежая неотправленная заявка ждёт отправки")
+    void freshUnsentAssignmentWaits() {
+        UUID id = UUID.randomUUID();
+        ModerationAssignment active = assignment(moderator(), id);
+        active.setMessageId(null);
+        onlyReview(active);
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.PENDING)));
+
+        queue.tick();
+
+        assertThat(active.getStatus()).isEqualTo(Status.ACTIVE);
+    }
+
+    @Test
+    @DisplayName("Время на заявку не вышло — она остаётся у менеджера")
+    void holdNotExpiredKeepsAssignment() {
+        UUID id = UUID.randomUUID();
+        ModerationAssignment active = assignment(moderator(), id);
+        onlyReview(active);
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.PENDING)));
+
+        queue.tick();
+
+        assertThat(active.getStatus()).isEqualTo(Status.ACTIVE);
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    @DisplayName("Время вышло — заявка уходит в очередь, карточка удаляется, счётчик пропусков растёт")
+    void expiredHoldReturnsToQueue() {
+        UUID id = UUID.randomUUID();
+        Moderator moderator = moderator();
+        ModerationAssignment active = assignment(moderator, id);
+        active.setExpiresAt(Instant.now().minusSeconds(1));
+        onlyReview(active);
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.PENDING)));
+
+        queue.tick();
+
+        assertThat(active.getStatus()).isEqualTo(Status.EXPIRED);
+        assertThat(moderator.getMissedInRow()).isEqualTo(1);
+        assertThat(moderator.isPaused()).isFalse();
+        verify(client).deleteMessage(CHAT, 42L);
+        verify(client).sendMessage(eq(CHAT), contains("вышло — она вернулась в очередь"), isNull(), isNull());
+    }
+
+    @Test
+    @DisplayName("Третий пропуск подряд — менеджер становится неактивным")
+    void thirdMissInRowPausesModerator() {
+        UUID id = UUID.randomUUID();
+        Moderator moderator = moderator();
+        moderator.setMissedInRow(2);
+        ModerationAssignment active = assignment(moderator, id);
+        active.setExpiresAt(Instant.now().minusSeconds(1));
+        onlyReview(active);
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.PENDING)));
+
+        queue.tick();
+
+        assertThat(moderator.getMissedInRow()).isEqualTo(3);
+        assertThat(moderator.isPaused()).isTrue();
+        verify(client).sendMessage(eq(CHAT), contains("Пропущено заявок подряд: 3"), isNull(), isNull());
+    }
+
+    @Test
+    @DisplayName("pause-after-missed = 0 — менеджера не выключаем, сколько бы он ни пропустил")
+    void zeroPauseThresholdNeverPauses() {
+        properties.setPauseAfterMissed(0);
+        UUID id = UUID.randomUUID();
+        Moderator moderator = moderator();
+        moderator.setMissedInRow(10);
+        ModerationAssignment active = assignment(moderator, id);
+        active.setExpiresAt(Instant.now().minusSeconds(1));
+        onlyReview(active);
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.PENDING)));
+
+        queue.tick();
+
+        assertThat(moderator.isPaused()).isFalse();
+        assertThat(moderator.getMissedInRow()).isEqualTo(11);
+    }
+
+    @Test
+    @DisplayName("Заявку уже закрыли или удалили — проверка её пропускает")
+    void closedOrMissingAssignmentSkipped() {
+        ModerationAssignment closed = assignment(moderator(), UUID.randomUUID());
+        closed.setStatus(Status.DECIDED);
+        ModerationAssignment gone = assignment(moderator(), UUID.randomUUID());
+        gone.setId(12L);
+        when(telegram.enabled()).thenReturn(true);
+        when(assignments.findByStatus(Status.ACTIVE)).thenReturn(List.of(closed, gone));
+        when(assignments.findById(11L)).thenReturn(Optional.of(closed));
+        when(assignments.findById(12L)).thenReturn(Optional.empty());
+
+        queue.tick();
+
+        assertThat(closed.getStatus()).isEqualTo(Status.DECIDED);
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    @DisplayName("Ошибка на одной заявке не мешает раздаче менеджерам")
+    void reviewErrorDoesNotStopDispatch() {
+        ModerationAssignment broken = assignment(moderator(), UUID.randomUUID());
+        when(telegram.enabled()).thenReturn(true);
+        when(assignments.findByStatus(Status.ACTIVE)).thenReturn(List.of(broken));
+        when(assignments.findById(11L)).thenThrow(new IllegalStateException("база недоступна"));
+        when(moderators.findByEnabledTrueOrderByUsername()).thenReturn(List.of());
+
+        queue.tick();
+
+        verify(moderators).findByEnabledTrueOrderByUsername();
+    }
+
+    @Test
+    @DisplayName("Пока шёл обход, попросили раздать ещё раз — обход повторяется сразу")
+    void nestedTickRunsDispatchAgain() {
+        when(telegram.enabled()).thenReturn(true);
+        int[] calls = {0};
+        when(assignments.findByStatus(Status.ACTIVE)).thenAnswer(inv -> {
+            if (calls[0]++ == 0) {
+                queue.tick();
+            }
+            return List.of();
+        });
+
+        queue.tick();
+
+        verify(assignments, times(2)).findByStatus(Status.ACTIVE);
+    }
+
+    // ───────── диспетчер: раздача ─────────
+
+    @Test
+    @DisplayName("Занятый, неактивный и вне часов менеджер заявку не получает")
+    void busyOrUnavailableModeratorSkipped() {
+        Moderator busy = moderator();
+        Moderator paused = Moderator.builder().id(8L).username("paused_one").chatId(1L).utcOffset("+00:00")
+                .workFrom(0).workTo(0).paused(true).build();
+        Moderator noChat = Moderator.builder().id(9L).username("no_chat").utcOffset("+00:00").workFrom(0).workTo(0).build();
+        when(telegram.enabled()).thenReturn(true);
+        when(moderators.findByEnabledTrueOrderByUsername()).thenReturn(List.of(busy, paused, noChat));
+        when(assignments.existsByModeratorIdAndStatus(7L, Status.ACTIVE)).thenReturn(true);
+
+        queue.tick();
+
+        verify(assignments, never()).lockNextApplication(anyLong());
+        verify(moderators, never()).findById(anyLong());
+    }
+
+    @Test
+    @DisplayName("Гонка двух диспетчеров и сбой выдачи не роняют обход")
+    void claimErrorsAreSwallowed() {
+        Moderator first = moderator();
+        Moderator second = Moderator.builder().id(8L).username("maria_check").telegramId(101L).chatId(501L)
+                .utcOffset("+00:00").workFrom(0).workTo(0).build();
+        when(telegram.enabled()).thenReturn(true);
+        when(moderators.findByEnabledTrueOrderByUsername()).thenReturn(List.of(first, second));
+        when(moderators.findById(7L)).thenThrow(new DataIntegrityViolationException("uq_active"));
+        when(moderators.findById(8L)).thenThrow(new IllegalStateException("сбой"));
+
+        queue.tick();
+
+        verify(moderators).findById(7L);
+        verify(moderators).findById(8L);
+    }
+
+    @Test
+    @DisplayName("Свободный менеджер получает следующий ролик карточкой в Telegram")
+    void freeModeratorReceivesNextApplication() {
+        Moderator moderator = moderator();
+        UUID id = UUID.randomUUID();
+        when(telegram.enabled()).thenReturn(true);
+        when(moderators.findByEnabledTrueOrderByUsername()).thenReturn(List.of(moderator));
+        when(moderators.findById(7L)).thenReturn(Optional.of(moderator));
+        when(assignments.lockNextApplication(7L)).thenReturn(Optional.of(id));
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.PENDING)));
+        ModerationAssignment[] saved = new ModerationAssignment[1];
+        when(assignments.saveAndFlush(any())).thenAnswer(inv -> {
+            saved[0] = inv.getArgument(0);
+            saved[0].setId(11L);
+            return saved[0];
+        });
+        when(assignments.findById(11L)).thenAnswer(inv -> Optional.ofNullable(saved[0]));
+        when(client.sendMessage(eq(CHAT), anyString(), any(), isNull())).thenReturn(message("{\"message_id\":77}"));
+
+        queue.tick();
+
+        ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
+        verify(client, timeout(5000)).sendMessage(eq(CHAT), text.capture(), eq(ModerationCard.decisionKeyboard(11L)), isNull());
+        assertThat(text.getValue()).contains("A1B2C3D4", "Летняя кампания", "видео не удалось загрузить");
+        verify(fetcher).fetch(Platform.TIKTOK, "https://www.tiktok.com/@anya/video/1");
+    }
+
+    @Test
+    @DisplayName("Очередь отправки остановлена — выданная заявка подождёт, обход не падает")
+    void rejectedSendWaitsForTimeout() {
+        Moderator moderator = moderator();
+        UUID id = UUID.randomUUID();
+        when(telegram.enabled()).thenReturn(true);
+        when(moderators.findByEnabledTrueOrderByUsername()).thenReturn(List.of(moderator));
+        when(moderators.findById(7L)).thenReturn(Optional.of(moderator));
+        when(assignments.lockNextApplication(7L)).thenReturn(Optional.of(id));
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.PENDING)));
+        when(assignments.saveAndFlush(any())).thenAnswer(inv -> {
+            ModerationAssignment a = inv.getArgument(0);
+            a.setId(11L);
+            return a;
+        });
+        queue.stop();
+
+        queue.tick();
+        queue.kick();
+
+        verify(assignments).saveAndFlush(any());
+        verifyNoInteractions(client, fetcher);
+    }
+
+    // ───────── выдача заявки ─────────
+
+    @Test
+    @DisplayName("Выдача: срок — время на заявку плюс запас на отправку, file_id прошлой раздачи переиспользуется")
+    void claimBuildsAssignment() {
+        Moderator moderator = moderator();
+        moderator.setUtcOffset("+03:00");
+        UUID id = UUID.randomUUID();
+        Instant now = Instant.parse("2026-11-26T10:00:00Z");
+        when(moderators.findById(7L)).thenReturn(Optional.of(moderator));
+        when(assignments.lockNextApplication(7L)).thenReturn(Optional.of(id));
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.PENDING)));
+        when(assignments.findFirstByApplicationIdAndVideoFileIdNotNullOrderByIdDesc(id))
+                .thenReturn(Optional.of(ModerationAssignment.builder().videoFileId("FILE-1").build()));
+        when(assignments.saveAndFlush(any())).thenAnswer(inv -> {
+            ModerationAssignment a = inv.getArgument(0);
+            a.setId(31L);
+            return a;
+        });
+
+        ModerationQueue.Claim claim = queue.claim(7L, now).orElseThrow();
+
+        ArgumentCaptor<ModerationAssignment> saved = ArgumentCaptor.forClass(ModerationAssignment.class);
+        verify(assignments).saveAndFlush(saved.capture());
+        assertThat(saved.getValue().getStatus()).isEqualTo(Status.ACTIVE);
+        assertThat(saved.getValue().getApplicationId()).isEqualTo(id);
+        assertThat(saved.getValue().getApplicationPublicId()).isEqualTo("A1B2C3D4");
+        assertThat(saved.getValue().getChatId()).isEqualTo(CHAT);
+        assertThat(saved.getValue().getExpiresAt()).isEqualTo(now.plus(Duration.ofMinutes(30 + 10)));
+        assertThat(claim.assignmentId()).isEqualTo(31L);
+        assertThat(claim.fileId()).isEqualTo("FILE-1");
+        assertThat(claim.offset()).isEqualTo(ZoneOffset.ofHours(3));
+        assertThat(claim.platform()).isEqualTo(Platform.TIKTOK);
+    }
+
+    @Test
+    @DisplayName("Выдача: менеджер пропал, стал недоступен или очередь пуста — ничего не выдаём")
+    void claimReturnsEmptyWhenNothingToGive() {
+        Instant now = Instant.now();
+        assertThat(queue.claim(7L, now)).isEmpty();
+
+        Moderator paused = moderator();
+        paused.setPaused(true);
+        when(moderators.findById(7L)).thenReturn(Optional.of(paused));
+        assertThat(queue.claim(7L, now)).isEmpty();
+
+        paused.setPaused(false);
+        when(assignments.lockNextApplication(7L)).thenReturn(Optional.empty());
+        assertThat(queue.claim(7L, now)).isEmpty();
+        verify(assignments, never()).saveAndFlush(any());
+    }
+
+    // ───────── отправка ─────────
+
+    @Test
+    @DisplayName("Отправка по file_id: видео без скачивания, срок отсчитывается от отправки")
+    void sendByFileId() {
+        ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
+        active.setMessageId(null);
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        when(client.sendVideoById(eq(CHAT), eq("FILE-1"), contains("Ролик на площадке"), any()))
+                .thenReturn(message("{\"message_id\":55}"));
+
+        queue.send(claim("FILE-1"));
+
+        assertThat(active.getMessageId()).isEqualTo(55L);
+        assertThat(active.getWithVideo()).isTrue();
+        assertThat(active.getVideoFileId()).isEqualTo("FILE-1");
+        assertThat(active.getExpiresAt()).isCloseTo(Instant.now().plus(Duration.ofMinutes(30)), within(1, java.time.temporal.ChronoUnit.MINUTES));
+        verifyNoInteractions(fetcher);
+    }
+
+    @Test
+    @DisplayName("file_id не принят — ролик скачивается заново и уходит файлом, новый file_id запоминается")
+    void staleFileIdDownloadsAgain() {
+        ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        Path file = Path.of("/tmp/moderation-test/video.mp4");
+        when(client.sendVideoById(anyLong(), anyString(), anyString(), any()))
+                .thenThrow(new TelegramException(400, "wrong file identifier"));
+        when(fetcher.fetch(Platform.TIKTOK, "https://www.tiktok.com/@anya/video/1")).thenReturn(Optional.of(file));
+        when(client.sendVideo(eq(CHAT), eq(file), eq("A1B2C3D4.mp4"), anyString(), any(), isNull()))
+                .thenReturn(message("{\"message_id\":56,\"video\":{\"file_id\":\"FILE-2\"}}"));
+
+        queue.send(claim("FILE-1"));
+
+        assertThat(active.getMessageId()).isEqualTo(56L);
+        assertThat(active.getVideoFileId()).isEqualTo("FILE-2");
+        assertThat(active.getWithVideo()).isTrue();
+        verify(fetcher).cleanup(file);
+    }
+
+    @Test
+    @DisplayName("Telegram сохранил ролик документом — берём file_id документа")
+    void documentFileIdStored() {
+        ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        Path file = Path.of("/tmp/moderation-test/video.mp4");
+        when(fetcher.fetch(any(), anyString())).thenReturn(Optional.of(file));
+        when(client.sendVideo(anyLong(), any(), anyString(), anyString(), any(), isNull()))
+                .thenReturn(message("{\"message_id\":57,\"document\":{\"file_id\":\"DOC-1\"}}"));
+
+        queue.send(claim(null));
+
+        assertThat(active.getVideoFileId()).isEqualTo("DOC-1");
+    }
+
+    @Test
+    @DisplayName("Telegram не принял видео — менеджер получает ссылку текстом, временный файл удаляется")
+    void videoRejectedFallsBackToLink() {
+        ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        Path file = Path.of("/tmp/moderation-test/video.mp4");
+        when(fetcher.fetch(any(), anyString())).thenReturn(Optional.of(file));
+        when(client.sendVideo(anyLong(), any(), anyString(), anyString(), any(), isNull()))
+                .thenThrow(new TelegramException(413, "Request Entity Too Large"));
+        when(client.sendMessage(eq(CHAT), contains("▶️ Открыть ролик"), any(), isNull()))
+                .thenReturn(message("{\"message_id\":58}"));
+
+        queue.send(claim(null));
+
+        assertThat(active.getMessageId()).isEqualTo(58L);
+        assertThat(active.getWithVideo()).isFalse();
+        assertThat(active.getVideoFileId()).isNull();
+        verify(fetcher).cleanup(file);
+    }
+
+    @Test
+    @DisplayName("Менеджер заблокировал бота (403 на file_id) — заявка FAILED, менеджер на паузе")
+    void blockedBotOnFileIdPausesModerator() {
+        Moderator moderator = moderator();
+        ModerationAssignment active = assignment(moderator, UUID.randomUUID());
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        when(client.sendVideoById(anyLong(), anyString(), anyString(), any()))
+                .thenThrow(new TelegramException(403, "bot was blocked by the user"));
+
+        queue.send(claim("FILE-1"));
+
+        assertThat(active.getStatus()).isEqualTo(Status.FAILED);
+        assertThat(moderator.isPaused()).isTrue();
+        verifyNoInteractions(fetcher);
+    }
+
+    @Test
+    @DisplayName("Менеджер заблокировал бота (403 при загрузке видео) — заявка FAILED, менеджер на паузе")
+    void blockedBotOnUploadPausesModerator() {
+        Moderator moderator = moderator();
+        ModerationAssignment active = assignment(moderator, UUID.randomUUID());
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        Path file = Path.of("/tmp/moderation-test/video.mp4");
+        when(fetcher.fetch(any(), anyString())).thenReturn(Optional.of(file));
+        when(client.sendVideo(anyLong(), any(), anyString(), anyString(), any(), isNull()))
+                .thenThrow(new TelegramException(403, "Forbidden"));
+
+        queue.send(claim(null));
+
+        assertThat(active.getStatus()).isEqualTo(Status.FAILED);
+        assertThat(moderator.isPaused()).isTrue();
+        verify(fetcher).cleanup(file);
+        verify(client, never()).sendMessage(anyLong(), anyString(), any(), any());
+    }
+
+    @Test
+    @DisplayName("Другая ошибка Telegram — заявка FAILED, но менеджер остаётся активным")
+    void otherTelegramErrorFailsWithoutPause() {
+        Moderator moderator = moderator();
+        ModerationAssignment active = assignment(moderator, UUID.randomUUID());
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        when(client.sendMessage(anyLong(), anyString(), any(), isNull()))
+                .thenThrow(new TelegramException(400, "chat not found"));
+
+        queue.send(claim(null));
+
+        assertThat(active.getStatus()).isEqualTo(Status.FAILED);
+        assertThat(moderator.isPaused()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Ошибка Telegram по уже закрытой заявке — статус не трогаем")
+    void telegramErrorOnClosedAssignmentKeepsStatus() {
+        ModerationAssignment decided = assignment(moderator(), UUID.randomUUID());
+        decided.setStatus(Status.DECIDED);
+        when(assignments.findById(11L)).thenReturn(Optional.of(decided));
+        when(client.sendMessage(anyLong(), anyString(), any(), isNull()))
+                .thenThrow(new TelegramException(500, "Internal"));
+
+        queue.send(claim(null));
+
+        assertThat(decided.getStatus()).isEqualTo(Status.DECIDED);
+    }
+
+    @Test
+    @DisplayName("Неожиданная ошибка при отправке — заявка FAILED и вернётся в очередь")
+    void unexpectedErrorFailsAssignment() {
+        ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        when(fetcher.fetch(any(), anyString())).thenThrow(new IllegalStateException("диск полон"));
+
+        queue.send(claim(null));
+
+        assertThat(active.getStatus()).isEqualTo(Status.FAILED);
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    @DisplayName("Пока качали видео, ролик решили — отправленная карточка удаляется")
+    void cardDeletedWhenAssignmentClosedDuringSend() {
+        ModerationAssignment cancelled = assignment(moderator(), UUID.randomUUID());
+        cancelled.setStatus(Status.CANCELLED);
+        cancelled.setMessageId(null);
+        when(assignments.findById(11L)).thenReturn(Optional.of(cancelled));
+        when(client.sendMessage(anyLong(), anyString(), any(), isNull())).thenReturn(message("{\"message_id\":59}"));
+
+        queue.send(claim(null));
+
+        assertThat(cancelled.getMessageId()).isNull();
+        verify(client).deleteMessage(CHAT, 59L);
+    }
+
+    @Test
+    @DisplayName("Заявку удалили, пока шла отправка — карточка удаляется")
+    void cardDeletedWhenAssignmentGone() {
+        when(assignments.findById(11L)).thenReturn(Optional.empty());
+        when(client.sendMessage(anyLong(), anyString(), any(), isNull())).thenReturn(message("{\"message_id\":60}"));
+
+        queue.send(claim(null));
+
+        verify(client).deleteMessage(CHAT, 60L);
+    }
+
+    // ───────── решения менеджера ─────────
+
+    @Test
+    @DisplayName("Принять: решение уходит в отклик, заявка закрыта, пропуски обнулены, карточка с вердиктом")
+    void approveDecidesApplication() {
+        UUID id = UUID.randomUUID();
+        Moderator moderator = moderator();
+        moderator.setMissedInRow(2);
+        ModerationAssignment active = assignment(moderator, id);
+        active.setWithVideo(false);
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.APPROVED)));
+
+        ModerationQueue.Outcome outcome = queue.decide(11L, TG, ApplicationStatus.APPROVED, "лишнее");
+
+        assertThat(outcome).isEqualTo(new ModerationQueue.Outcome(true, "Принято"));
+        verify(applicationService).moderateByManager(id,
+                new ApplicationStatusUpdateRequestDTO(ApplicationStatus.APPROVED, "лишнее"), moderator);
+        assertThat(active.getStatus()).isEqualTo(Status.DECIDED);
+        assertThat(active.getDecision()).isEqualTo(ApplicationStatus.APPROVED);
+        assertThat(active.getReason()).isNull();
+        assertThat(moderator.getMissedInRow()).isZero();
+        assertThat(moderator.getLastSeenAt()).isNotNull();
+        ArgumentCaptor<String> text = ArgumentCaptor.forClass(String.class);
+        verify(client).editMessage(eq(CHAT), eq(42L), text.capture(), eq(TelegramClient.keyboard(List.of())));
+        assertThat(text.getValue()).endsWith("✅ <b>Принято</b>");
+    }
+
+    @Test
+    @DisplayName("Отклонить: причина сохраняется и попадает в подпись под видео")
+    void rejectKeepsReason() {
+        UUID id = UUID.randomUUID();
+        ModerationAssignment active = assignment(moderator(), id);
+        active.setAwaitingReason(true);
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.REJECTED)));
+        when(client.editCaption(anyLong(), anyLong(), anyString(), any())).thenReturn(true);
+
+        ModerationQueue.Outcome outcome = queue.decide(11L, TG, ApplicationStatus.REJECTED, "Нет интеграции");
+
+        assertThat(outcome.done()).isTrue();
+        assertThat(outcome.toast()).isEqualTo("Отклонено");
+        assertThat(active.getReason()).isEqualTo("Нет интеграции");
+        assertThat(active.isAwaitingReason()).isFalse();
+        verify(client).editCaption(eq(CHAT), eq(42L), contains("❌ <b>Отклонено</b>: Нет интеграции"), isNull());
+        verify(client, never()).editMarkup(anyLong(), anyLong(), any());
+    }
+
+    @Test
+    @DisplayName("Карточка ещё не отправлена — решение принимается без правки сообщения")
+    void decideWithoutMessage() {
+        UUID id = UUID.randomUUID();
+        ModerationAssignment active = assignment(moderator(), id);
+        active.setMessageId(null);
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        when(applications.getById(id)).thenReturn(Optional.of(application(id, ApplicationStatus.APPROVED)));
+
+        assertThat(queue.decide(11L, TG, ApplicationStatus.APPROVED, null).done()).isTrue();
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    @DisplayName("Чужую кнопку не нажать: заявка другого менеджера или закрытая — «Заявка уже закрыта»")
+    void foreignOrClosedAssignmentRejected() {
+        Moderator moderator = moderator();
+        ModerationAssignment active = assignment(moderator, UUID.randomUUID());
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+
+        assertThat(queue.decide(11L, 999L, ApplicationStatus.APPROVED, null))
+                .isEqualTo(new ModerationQueue.Outcome(false, "Заявка уже закрыта"));
+        moderator.setTelegramId(null);
+        assertThat(queue.decide(11L, TG, ApplicationStatus.APPROVED, null).done()).isFalse();
+        moderator.setTelegramId(TG);
+        active.setStatus(Status.EXPIRED);
+        assertThat(queue.decide(11L, TG, ApplicationStatus.APPROVED, null).done()).isFalse();
+        assertThat(queue.decide(12L, TG, ApplicationStatus.APPROVED, null).done()).isFalse();
+        verifyNoInteractions(applicationService, client);
+    }
+
+    @Test
+    @DisplayName("Ролик решили на сайте между показом и нажатием — менеджер видит причину")
+    void decidedElsewhereReturnsReason() {
+        UUID id = UUID.randomUUID();
+        ModerationAssignment active = assignment(moderator(), id);
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        doAnswer(inv -> {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Отклик уже не ждёт модерации: одобрен");
+        }).when(applicationService).moderateByManager(eq(id), any(), any());
+
+        ModerationQueue.Outcome outcome = queue.decide(11L, TG, ApplicationStatus.APPROVED, null);
+
+        assertThat(outcome).isEqualTo(new ModerationQueue.Outcome(false, "Отклик уже не ждёт модерации: одобрен"));
+        assertThat(active.getStatus()).isEqualTo(Status.ACTIVE);
+    }
+
+    @Test
+    @DisplayName("Ошибка без текста — общая подсказка «Ролик уже не ждёт модерации»")
+    void decidedElsewhereWithoutReason() {
+        UUID id = UUID.randomUUID();
+        when(assignments.findById(11L)).thenReturn(Optional.of(assignment(moderator(), id)));
+        doAnswer(inv -> {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND);
+        }).when(applicationService).moderateByManager(eq(id), any(), any());
+
+        assertThat(queue.decide(11L, TG, ApplicationStatus.APPROVED, null).toast())
+                .isEqualTo("Ролик уже не ждёт модерации");
+    }
+
+    @Test
+    @DisplayName("«Своя причина»: флаг ожидания ставится только на своей активной заявке")
+    void awaitReasonOnOwnAssignment() {
+        ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+
+        assertThat(queue.awaitReason(11L, TG, true)).isTrue();
+        assertThat(active.isAwaitingReason()).isTrue();
+        assertThat(queue.ownsActive(11L, TG)).isTrue();
+        assertThat(queue.awaitReason(11L, 999L, false)).isFalse();
+        assertThat(active.isAwaitingReason()).isTrue();
+        assertThat(queue.ownsActive(11L, 999L)).isFalse();
+        assertThat(queue.awaitReason(11L, TG, false)).isTrue();
+        assertThat(active.isAwaitingReason()).isFalse();
+    }
+
+    @Test
+    @DisplayName("Следующее сообщение менеджера — причина отказа, если он ждёт её ввода")
+    void awaitingReasonFindsAssignment() {
+        Moderator moderator = moderator();
+        ModerationAssignment active = assignment(moderator, UUID.randomUUID());
+        when(moderators.findByTelegramId(TG)).thenReturn(Optional.of(moderator));
+        when(assignments.findFirstByModeratorIdAndStatus(7L, Status.ACTIVE)).thenReturn(Optional.of(active));
+
+        assertThat(queue.awaitingReason(TG)).isEmpty();
+        active.setAwaitingReason(true);
+        assertThat(queue.awaitingReason(TG)).contains(11L);
+        assertThat(queue.awaitingReason(999L)).isEmpty();
+    }
+
+    // ───────── менеджера убрали ─────────
+
+    @Test
+    @DisplayName("Менеджера убрали — его заявка снята, карточка удалена, ему пояснение")
+    void releaseCancelsActiveAssignment() {
+        ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
+        when(assignments.findFirstByModeratorIdAndStatus(7L, Status.ACTIVE)).thenReturn(Optional.of(active));
+
+        queue.release(7L, "Вас убрали из списка");
+
+        assertThat(active.getStatus()).isEqualTo(Status.CANCELLED);
+        verify(client).deleteMessage(CHAT, 42L);
+        verify(client).sendMessage(CHAT, "Вас убрали из списка", null, null);
+    }
+
+    @Test
+    @DisplayName("Без текста, без отправленной карточки, без чата — Telegram лишний раз не трогаем")
+    void releaseQuietCases() {
+        ModerationAssignment unsent = assignment(moderator(), UUID.randomUUID());
+        unsent.setMessageId(null);
+        when(assignments.findFirstByModeratorIdAndStatus(7L, Status.ACTIVE)).thenReturn(Optional.of(unsent));
+        queue.release(7L, null);
+        assertThat(unsent.getStatus()).isEqualTo(Status.CANCELLED);
+        verifyNoInteractions(client);
+
+        ModerationAssignment noChat = assignment(moderator(), UUID.randomUUID());
+        noChat.setChatId(null);
+        when(assignments.findFirstByModeratorIdAndStatus(8L, Status.ACTIVE)).thenReturn(Optional.of(noChat));
+        queue.release(8L, "текст");
+        assertThat(noChat.getStatus()).isEqualTo(Status.CANCELLED);
+
+        queue.release(9L, "текст");
+        verifyNoInteractions(client);
+    }
+
+    @Test
+    @DisplayName("Менеджер заблокировал бота — пояснение не ушло, но заявка всё равно снята")
+    void releaseSurvivesTelegramError() {
+        ModerationAssignment active = assignment(moderator(), UUID.randomUUID());
+        active.setMessageId(null);
+        when(assignments.findFirstByModeratorIdAndStatus(7L, Status.ACTIVE)).thenReturn(Optional.of(active));
+        when(client.sendMessage(anyLong(), anyString(), any(), any())).thenThrow(new TelegramException(403, "blocked"));
+
+        queue.release(7L, "Вас убрали");
+
+        assertThat(active.getStatus()).isEqualTo(Status.CANCELLED);
+    }
+
+    @Test
+    @DisplayName("Outcome.fail — неуспех с текстом всплывашки")
+    void outcomeFail() {
+        assertThat(ModerationQueue.Outcome.fail("нет")).isEqualTo(new ModerationQueue.Outcome(false, "нет"));
+    }
+}

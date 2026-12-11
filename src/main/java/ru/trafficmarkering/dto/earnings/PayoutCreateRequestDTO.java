@@ -19,7 +19,7 @@ public class PayoutCreateRequestDTO {
 
     @NotNull(message = "Сумма обязательна")
     @Positive(message = "Сумма должна быть больше нуля")
-    @Schema(description = "Сколько вывести, в копейках; не больше доступного",
+    @Schema(description = "Сколько вывести, в центах; не больше доступного",
             requiredMode = Schema.RequiredMode.REQUIRED, example = "300000")
     private Long amountKopecks;
 

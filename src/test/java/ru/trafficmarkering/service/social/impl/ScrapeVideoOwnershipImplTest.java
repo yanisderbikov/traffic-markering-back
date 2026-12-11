@@ -97,4 +97,25 @@ class ScrapeVideoOwnershipImplTest {
 
         verify(api, never()).video(any(), any());
     }
+
+    @Test
+    void withoutScrapeCreatorsKeyCheckIsUnavailable() {
+        when(api.isConfigured()).thenReturn(false);
+
+        assertThatThrownBy(() -> ownership(true).requireOwnedBy(creator, Platform.INSTAGRAM, URL))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE));
+    }
+
+    @Test
+    void creatorWithoutLinkedAccountIsAskedToLinkOne() {
+        when(getterSocialAccount.getAllActiveByUserIdAndPlatform(2L, Platform.TIKTOK)).thenReturn(List.of());
+
+        assertThatThrownBy(() -> ownership(true).requireOwnedBy(creator, Platform.TIKTOK, URL))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.getReason()).contains("Привяжите аккаунт TikTok");
+                });
+        verify(api, never()).video(any(), any());
+    }
 }

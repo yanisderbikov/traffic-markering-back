@@ -6,7 +6,7 @@ import ru.trafficmarkering.model.application.RateParts;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
-/** Приёмочные примеры из ТЗ «ссылка и промокод» в копейках: полная ставка 100 = база 50 + ссылка 30 + промокод 20 (как $1 = $0,50 + $0,30 + $0,20). */
+/** Приёмочные примеры из ТЗ «ссылка и промокод» в центах: полная ставка 100 = база 50 + ссылка 30 + промокод 20 (как 1 $ = 0,50 $ + 0,30 $ + 0,20 $). */
 class SnapshotPayoutTest {
 
     private static final RateParts RATES = new RateParts(50, 30, 20);
@@ -44,7 +44,7 @@ class SnapshotPayoutTest {
 
     @Test
     void breakdown_componentsSumToGrossWithoutLostKopeck() {
-        // 1 300 просмотров по 333/111/77: по отдельности округлённые части давали бы на копейку меньше
+        // 1 300 просмотров по 333/111/77: по отдельности округлённые части давали бы на цент меньше
         RateParts odd = new RateParts(333, 111, 77);
         SnapshotPayout.Breakdown breakdown = SnapshotPayout.breakdown(1_300, odd, true, true);
         assertEquals(breakdown.gross(), breakdown.base() + breakdown.link() + breakdown.promo());

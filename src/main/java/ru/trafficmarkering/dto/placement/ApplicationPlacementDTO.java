@@ -9,9 +9,9 @@ import ru.trafficmarkering.model.campaign.Campaign;
 
 @Schema(description = "Условия и состояние работы «ссылка и промокод»: ставки, снимок при подаче, материалы, надбавки")
 public record ApplicationPlacementDTO(
-        @Schema(description = "Базовая ставка за 1000 просмотров на момент взятия оффера, в копейках") Long baseRatePerThousandKopecks,
-        @Schema(description = "Надбавка за ссылку в профиле, в копейках за 1000 просмотров; 0 — не предлагается") Long linkBonusPerThousandKopecks,
-        @Schema(description = "Надбавка за промокод в закрепе, в копейках за 1000 просмотров; 0 — не предлагается") Long promoBonusPerThousandKopecks,
+        @Schema(description = "Базовая ставка за 1000 просмотров на момент взятия оффера, в центах") Long baseRatePerThousandKopecks,
+        @Schema(description = "Надбавка за ссылку в профиле, в центах за 1000 просмотров; 0 — не предлагается") Long linkBonusPerThousandKopecks,
+        @Schema(description = "Надбавка за промокод в закрепе, в центах за 1000 просмотров; 0 — не предлагается") Long promoBonusPerThousandKopecks,
         @Schema(description = "Ставка выбранного варианта: база и выбранные надбавки") Long selectedRatePerThousandKopecks,
         @Schema(description = "Ставка, под которую занят бюджет: база и надбавки без отказа") Long reservedRatePerThousandKopecks,
         @Schema(description = "Ставка, которая уже уходит в кошелёк: база и засчитанные надбавки") Long creditableRatePerThousandKopecks,
@@ -21,7 +21,7 @@ public record ApplicationPlacementDTO(
         @Schema(description = "Когда работа подана, ISO-8601; null — ещё не подана") String submittedAt,
         @Schema(description = "До какого момента держать ссылку и закреп, ISO-8601; null — работа ещё не подана") String retainUntil,
         @Schema(description = "Сколько дней после подачи держать ссылку и закреп") Integer retentionDays,
-        @Schema(description = "Потолок вознаграждения за ролик, в копейках; null — без потолка") Long maxRewardPerVideoKopecks,
+        @Schema(description = "Потолок вознаграждения за ролик, в центах; null — без потолка") Long maxRewardPerVideoKopecks,
         @Schema(description = "Общая рекламная ссылка кампании") String promoUrl,
         @Schema(description = "Общий промокод кампании") String promoCode,
         @Schema(description = "Что даёт промокод зрителю") String promoBenefit,

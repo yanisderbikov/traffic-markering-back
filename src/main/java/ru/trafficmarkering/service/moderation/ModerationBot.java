@@ -280,7 +280,7 @@ public class ModerationBot {
                 }
                 default -> client().answerCallback(callbackId, null);
             }
-        } catch (NumberFormatException | ArrayIndexOutOfBoundsException e) {
+        } catch (NumberFormatException | IndexOutOfBoundsException e) {
             client().answerCallback(callbackId, "Кнопка устарела");
         }
     }

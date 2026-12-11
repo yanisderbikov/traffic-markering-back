@@ -5,11 +5,15 @@ import jakarta.persistence.LockModeType;
 import lombok.AllArgsConstructor;
 import lombok.extern.log4j.Log4j2;
 import org.springframework.stereotype.Component;
+import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.wallet.WalletTransaction;
+import ru.trafficmarkering.model.wallet.WalletTransactionStatus;
 import ru.trafficmarkering.model.wallet.WalletTransactionType;
+import ru.trafficmarkering.repository.CreatorEarningTotal;
 import ru.trafficmarkering.repository.GetterWalletTransaction;
 import ru.trafficmarkering.repository.SaverWalletTransaction;
 
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 
@@ -93,6 +97,19 @@ class WalletTransactionManager implements GetterWalletTransaction, SaverWalletTr
     public List<WalletTransaction> getAllWithDetails() {
         try {
             return walletTransactionRepo.findAllWithDetails();
+        } catch (Exception e) {
+            log.error(e);
+            throw new RuntimeException("Database exception", e);
+        }
+    }
+
+    @Override
+    public List<CreatorEarningTotal> getCreatorEarningTotals() {
+        List<WalletTransactionStatus> counted = Arrays.stream(WalletTransactionStatus.values())
+                .filter(WalletTransactionStatus::countsTowardBalance)
+                .toList();
+        try {
+            return walletTransactionRepo.sumEarnings(WalletTransactionType.EARNING, counted, Role.CREATOR);
         } catch (Exception e) {
             log.error(e);
             throw new RuntimeException("Database exception", e);

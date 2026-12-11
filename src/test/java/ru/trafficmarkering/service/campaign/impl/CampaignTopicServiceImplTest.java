@@ -81,10 +81,10 @@ class CampaignTopicServiceImplTest {
 
         List<CampaignTopicDTO> topics = service.withAverages(List.of(tech, games), "PUB1");
 
-        // 143 ₽ + 5% = 150,15 ₽ → 150 ₽; по «Играм» двух объявлений мало — оценка справочника
+        // 143 $ + 5% = 150,15 $ — до цента; по «Играм» двух объявлений мало — оценка справочника
         assertThat(topics).containsExactly(
-                new CampaignTopicDTO("TECH", "Технологии и гаджеты", 143_00L, 4L, 150_00L),
-                new CampaignTopicDTO("GAMING", "Игры", 150_00L, 0L, 158_00L));
+                new CampaignTopicDTO("TECH", "Технологии и гаджеты", 143_00L, 4L, 150_15L),
+                new CampaignTopicDTO("GAMING", "Игры", 150_00L, 0L, 157_50L));
     }
 
     @Test

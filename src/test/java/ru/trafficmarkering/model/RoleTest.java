@@ -32,10 +32,11 @@ class RoleTest {
     }
 
     @Test
-    void superAdminTabsAreOnlyPlatformManagement() {
+    void superAdminTabsArePlatformManagementAndCampaignsToHandOver() {
         assertThat(Role.SUPER_ADMIN.tabs()).containsExactly(
                 CabinetTab.OVERVIEW,
                 CabinetTab.DASHBOARD,
+                CabinetTab.CAMPAIGNS,
                 CabinetTab.CUSTOMER_WALLETS,
                 CabinetTab.TOP_UPS,
                 CabinetTab.PAYOUTS,
@@ -45,7 +46,8 @@ class RoleTest {
                 CabinetTab.CREATOR_TRUST,
                 CabinetTab.USERS,
                 CabinetTab.BROADCASTS,
-                CabinetTab.STUDIO);
+                CabinetTab.STUDIO,
+                CabinetTab.RATING);
     }
 
     @Test
@@ -76,10 +78,17 @@ class RoleTest {
     @Test
     void customerAndCreatorSeeOnlyTheirOwnCabinet() {
         assertThat(Role.CUSTOMER.tabs()).containsExactly(
-                CabinetTab.OVERVIEW, CabinetTab.CAMPAIGNS, CabinetTab.WALLET, CabinetTab.PROFILE);
+                CabinetTab.OVERVIEW, CabinetTab.CAMPAIGNS, CabinetTab.WALLET, CabinetTab.RATING, CabinetTab.PROFILE);
         assertThat(Role.CREATOR.tabs()).containsExactly(
                 CabinetTab.OVERVIEW, CabinetTab.BOARD, CabinetTab.APPLICATIONS, CabinetTab.EARNINGS,
-                CabinetTab.STUDIO, CabinetTab.PROFILE);
+                CabinetTab.STUDIO, CabinetTab.RATING, CabinetTab.PROFILE);
+    }
+
+    @Test
+    void ratingTabIsForEveryHuman() {
+        for (Role role : Role.values()) {
+            assertThat(role.tabs().contains(CabinetTab.RATING)).isEqualTo(role != Role.SERVICE);
+        }
     }
 
     @Test

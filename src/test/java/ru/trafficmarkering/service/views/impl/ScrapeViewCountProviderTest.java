@@ -88,4 +88,16 @@ class ScrapeViewCountProviderTest {
         assertThat(new ViewCountProviders(List.of(official, provider), new SocialIntegration(true))
                 .forPlatform(Platform.TIKTOK)).contains(provider);
     }
+
+    @Test
+    void videoWithoutViewCounterIsSkipped() {
+        when(getterSocialAccount.getAllActiveByUserIdAndPlatform(7L, Platform.TIKTOK)).thenReturn(List.of(
+                SocialAccount.builder().externalId("tt-1").build()));
+        when(api.video(Platform.TIKTOK, OWN)).thenReturn(new ScrapeVideo("tt-1", "creator",
+                null, 1L, 1L, 1L, 1L, null));
+
+        assertThat(provider.fetchViews(7L, List.of(OWN))).isEmpty();
+        assertThat(provider.platform()).isEqualTo(Platform.TIKTOK);
+        assertThat(provider.source()).isEqualTo(ViewSource.SCRAPE_CREATORS);
+    }
 }

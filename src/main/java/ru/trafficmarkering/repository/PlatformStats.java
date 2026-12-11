@@ -3,7 +3,7 @@ package ru.trafficmarkering.repository;
 /**
  * Сводные цифры площадки для дашборда супер-админа. Поля *Since — то же самое,
  * но только за период, начало которого передали в {@link GetterPlatformStats#getStats}.
- * Суммы в копейках.
+ * Суммы в центах (USD).
  */
 public record PlatformStats(long creators,
                             long creatorsSince,

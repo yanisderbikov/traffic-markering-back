@@ -17,6 +17,6 @@ public class TopUpCreateRequestDTO {
 
     @NotNull(message = "Сумма обязательна")
     @Positive(message = "Сумма должна быть больше нуля")
-    @Schema(description = "Сумма в копейках", requiredMode = Schema.RequiredMode.REQUIRED, example = "5000000")
+    @Schema(description = "Сумма в центах", requiredMode = Schema.RequiredMode.REQUIRED, example = "5000000")
     private Long amountKopecks;
 }

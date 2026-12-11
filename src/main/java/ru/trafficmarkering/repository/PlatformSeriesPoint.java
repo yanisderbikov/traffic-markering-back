@@ -5,7 +5,7 @@ import java.time.Instant;
 /**
  * Один шаг ряда дашборда: события в полуинтервале [start, end). viewsAtStart и viewsAtEnd —
  * сумма последних замеров опубликованных роликов на границах шага, их разница — прирост просмотров.
- * Суммы в копейках.
+ * Суммы в центах (USD).
  */
 public record PlatformSeriesPoint(Instant start,
                                   Instant end,

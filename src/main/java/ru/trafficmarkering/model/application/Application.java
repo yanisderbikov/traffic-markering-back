@@ -84,7 +84,7 @@ public class Application {
     @Column(nullable = false)
     private Long views = 0L;
 
-    /** Начислено креатору за эти просмотры, в копейках */
+    /** Начислено креатору за эти просмотры, в центах */
     @Builder.Default
     @Column(name = "accrued_kopecks", nullable = false)
     private Long accruedKopecks = 0L;
@@ -159,15 +159,15 @@ public class Application {
 
     // ---- «Ссылка и промокод» (Campaign.paymentModel = SNAPSHOT) ----
 
-    /** Базовая ставка за 1000 просмотров на момент, когда креатор взял оффер, в копейках */
+    /** Базовая ставка за 1000 просмотров на момент, когда креатор взял оффер, в центах */
     @Column(name = "base_rate_kopecks")
     private Long baseRateKopecks;
 
-    /** Надбавка за ссылку в профиле на момент взятия оффера, в копейках за 1000 просмотров */
+    /** Надбавка за ссылку в профиле на момент взятия оффера, в центах за 1000 просмотров */
     @Column(name = "link_bonus_kopecks")
     private Long linkBonusKopecks;
 
-    /** Надбавка за промокод в закрепе на момент взятия оффера, в копейках за 1000 просмотров */
+    /** Надбавка за промокод в закрепе на момент взятия оффера, в центах за 1000 просмотров */
     @Column(name = "promo_bonus_kopecks")
     private Long promoBonusKopecks;
 

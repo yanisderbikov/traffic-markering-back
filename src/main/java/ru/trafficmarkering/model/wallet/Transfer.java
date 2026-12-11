@@ -53,7 +53,7 @@ public class Transfer {
     @Column(name = "tron_address", length = 64)
     private String tronAddress;
 
-    /** Курс USDT/RUB на момент создания заявки: по нему считается сумма в USDT, дальше не меняется */
+    /** Курс USDT/USD на момент создания заявки (по номиналу — 1): по нему считается сумма в USDT, дальше не меняется */
     @Column(name = "usdt_rate", precision = 19, scale = 6)
     private BigDecimal usdtRate;
 

@@ -39,7 +39,7 @@ public class PublicBoardController {
     }
 
     @Operation(summary = "Объявление по публичному номеру",
-            description = "Полная карточка объявления для страницы отклика; суммы в копейках")
+            description = "Полная карточка объявления для страницы отклика; суммы в центах")
     @GetMapping("/campaigns/{publicId}")
     public ResponseEntity<CampaignDTO> boardCampaign(@PathVariable("publicId") String publicId) {
         return ResponseEntity.ok(campaignBoardService.getByPublicId(publicId));

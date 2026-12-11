@@ -72,13 +72,13 @@ class CampaignBenchmarkServiceImplTest {
 
         CampaignBenchmarkDTO benchmarks = service.getBenchmarks();
 
-        assertThat(benchmarks.medianRatePerThousandKopecks()).isEqualTo(150_00L);
-        assertThat(benchmarks.medianBudgetKopecks()).isEqualTo(100_000_00L);
+        assertThat(benchmarks.medianRatePerThousandKopecks()).isEqualTo(1_75L);
+        assertThat(benchmarks.medianBudgetKopecks()).isEqualTo(1_000_00L);
     }
 
     @Test
     void returnsConfiguredMinBudgetInKopecks() {
-        campaignProperties.setMinBudgetRub(15_000);
+        campaignProperties.setMinBudgetUsd(15_000);
         when(getterCampaign.getMedianRatePerThousandKopecks()).thenReturn(Optional.empty());
         when(getterCampaign.getMedianBudgetKopecks()).thenReturn(Optional.empty());
 
@@ -93,7 +93,7 @@ class CampaignBenchmarkServiceImplTest {
         CampaignBenchmarkDTO benchmarks = service.getBenchmarks();
 
         assertThat(benchmarks.medianRatePerThousandKopecks()).isEqualTo(90_00L);
-        assertThat(benchmarks.medianBudgetKopecks()).isEqualTo(100_000_00L);
+        assertThat(benchmarks.medianBudgetKopecks()).isEqualTo(1_000_00L);
     }
 
     @Test

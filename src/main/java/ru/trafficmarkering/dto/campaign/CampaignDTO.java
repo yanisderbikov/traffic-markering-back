@@ -4,6 +4,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.application.Platform;
 import ru.trafficmarkering.model.campaign.Campaign;
+import ru.trafficmarkering.model.campaign.CampaignStatus;
 import ru.trafficmarkering.model.profile.CustomerProfile;
 
 import java.time.Instant;
@@ -20,16 +21,16 @@ public record CampaignDTO(
         @Schema(description = "Ключ фотографии в хранилище; отправляется обратно при обновлении") String photoKey,
         @Schema(description = "Тематика; null — не выбрана") String topic,
         @Schema(description = "Человекочитаемая тематика", example = "Технологии и гаджеты") String topicDescription,
-        @Schema(description = "Средняя ставка за 1000 просмотров по тематике, в копейках; null — неизвестна")
+        @Schema(description = "Средняя ставка за 1000 просмотров по тематике, в центах; null — неизвестна")
         Long topicAverageRatePerThousandKopecks,
-        @Schema(description = "Ставка за 1000 просмотров, в копейках; при ставках по тематикам — наибольшая из них") Long ratePerThousandKopecks,
+        @Schema(description = "Ставка за 1000 просмотров, в центах; при ставках по тематикам — наибольшая из них") Long ratePerThousandKopecks,
         @Schema(description = "Ставки по тематикам роликов; пусто — одна ставка на все ролики") List<CampaignContentRateDTO> contentRates,
-        @Schema(description = "Выделенный бюджет, в копейках") Long budgetKopecks,
-        @Schema(description = "Уже начислено креаторам, в копейках") Long spentKopecks,
-        @Schema(description = "Остаток бюджета, в копейках") Long remainingKopecks,
-        @Schema(description = "С какой накопленной по объявлению суммы креатор может выводить заработанное, в копейках") Long minPayoutKopecks,
+        @Schema(description = "Выделенный бюджет, в центах") Long budgetKopecks,
+        @Schema(description = "Уже начислено креаторам, в центах") Long spentKopecks,
+        @Schema(description = "Остаток бюджета, в центах") Long remainingKopecks,
+        @Schema(description = "С какой накопленной по объявлению суммы креатор может выводить заработанное, в центах") Long minPayoutKopecks,
         @Schema(description = "Статус: DRAFT, ACTIVE, PAUSED, COMPLETED") String status,
-        @Schema(description = "Человекочитаемый статус", example = "Активно") String statusDescription,
+        @Schema(description = "Человекочитаемый статус; пауза без бюджета — «На паузе — ждёт бюджета»", example = "Активно") String statusDescription,
         @Schema(description = "Площадки, с которых принимаются ролики: INSTAGRAM, TIKTOK, YOUTUBE_SHORTS") List<String> platforms,
         @Schema(description = "Регион, просмотры из которого оплачиваются: CIS, WORLD") String viewRegion,
         @Schema(description = "Человекочитаемый регион просмотров", example = "СНГ") String viewRegionDescription,
@@ -45,12 +46,12 @@ public record CampaignDTO(
         @Schema(description = "Общая рекламная ссылка; на публичной странице скрыта до взятия оффера") String promoUrl,
         @Schema(description = "Общий промокод; на публичной странице скрыт до взятия оффера") String promoCode,
         @Schema(description = "Что даёт промокод зрителю") String promoBenefit,
-        @Schema(description = "Надбавка за ссылку в профиле, в копейках за 1000 просмотров") Long linkBonusPerThousandKopecks,
-        @Schema(description = "Надбавка за промокод в закрепе, в копейках за 1000 просмотров") Long promoBonusPerThousandKopecks,
+        @Schema(description = "Надбавка за ссылку в профиле, в центах за 1000 просмотров") Long linkBonusPerThousandKopecks,
+        @Schema(description = "Надбавка за промокод в закрепе, в центах за 1000 просмотров") Long promoBonusPerThousandKopecks,
         @Schema(description = "Предлагает ли объявление надбавку за ссылку") boolean offersLink,
         @Schema(description = "Предлагает ли объявление надбавку за промокод") boolean offersPromo,
         @Schema(description = "Сколько дней после подачи держать ссылку и закреп") Integer placementRetentionDays,
-        @Schema(description = "Потолок вознаграждения за ролик, в копейках; null — без потолка") Long maxRewardPerVideoKopecks,
+        @Schema(description = "Потолок вознаграждения за ролик, в центах; null — без потолка") Long maxRewardPerVideoKopecks,
         Long customerId,
         String customerName,
         @Schema(description = "Компания заказчика; null — профиль не заполнен") String customerCompany,
@@ -91,7 +92,7 @@ public record CampaignDTO(
                 campaign.remainingKopecks(),
                 campaign.getMinPayoutKopecks(),
                 campaign.getStatus() != null ? campaign.getStatus().name() : null,
-                campaign.getStatus() != null ? campaign.getStatus().getDescription() : null,
+                statusDescription(campaign),
                 campaign.getPlatforms().stream().sorted().map(Platform::name).toList(),
                 campaign.viewRegion().name(),
                 campaign.viewRegion().getDescription(),
@@ -161,5 +162,16 @@ public record CampaignDTO(
                                    int applicationsCount,
                                    long totalViews) {
         return from(campaign, campaign.getCustomer(), customerProfile, photoUrl, materials, applicationsCount, totalViews);
+    }
+
+    /** Пауза без бюджета — не решение заказчика, а ожидание денег: так и пишем, чтобы было понятно, что делать. */
+    private static String statusDescription(Campaign campaign) {
+        if (campaign.getStatus() == null) {
+            return null;
+        }
+        boolean noBudget = campaign.getBudgetKopecks() == null || campaign.getBudgetKopecks() == 0;
+        return campaign.getStatus() == CampaignStatus.PAUSED && noBudget
+                ? "На паузе — ждёт бюджета"
+                : campaign.getStatus().getDescription();
     }
 }

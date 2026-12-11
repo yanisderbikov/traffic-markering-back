@@ -146,7 +146,7 @@ class CampaignAccrualServiceImplTest {
 
     @Test
     void recalculate_cutsLastAccrualByRemainingBudget() {
-        // Бюджет 1 000 ₽, ставка 350 ₽ за тысячу: первому хватает целиком, второму — только остаток
+        // Бюджет 1 000 $, ставка 350 $ за тысячу: первому хватает целиком, второму — только остаток
         Campaign campaign = campaign(350_00, 1_000_00);
         Application first = application(ApplicationStatus.APPROVED, 2_000, 0);
         Application second = application(ApplicationStatus.APPROVED, 2_000, 0);
@@ -162,7 +162,7 @@ class CampaignAccrualServiceImplTest {
 
     @Test
     void recalculate_zeroesNotApprovedApplications() {
-        // Отклик успели одобрить и начислить 1 750 ₽, а потом отклонили — сумма должна уйти
+        // Отклик успели одобрить и начислить 1 750 $, а потом отклонили — сумма должна уйти
         Campaign campaign = campaign(350_00, 10_000_00);
         Application rejected = application(ApplicationStatus.REJECTED, 5_000, 1_750_00);
         Application pending = application(ApplicationStatus.PENDING, 3_000, 0);
@@ -273,7 +273,7 @@ class CampaignAccrualServiceImplTest {
     @Test
     void recalculate_snapshotWorkUsesFrozenViewsAndReservedRate() {
         // «Ссылка и промокод»: 10 000 просмотров зафиксированы при подаче, потом ролик набрал 50 000 — не в счёт.
-        // Ссылка подтверждена, промокод ждёт проверки: бюджет занят под полную ставку 50 + 30 + 20 ₽
+        // Ссылка подтверждена, промокод ждёт проверки: бюджет занят под полную ставку 50 + 30 + 20 $
         Campaign campaign = snapshotCampaign(100_000_00);
         Application work = snapshotWork(ApplicationStatus.APPROVED, 10_000);
         work.setViews(50_000L);

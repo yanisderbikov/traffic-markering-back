@@ -1,5 +1,6 @@
 package ru.trafficmarkering.dto.wallet;
 
+import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.wallet.Transfer;
 import ru.trafficmarkering.model.wallet.WalletTransaction;
@@ -21,6 +22,10 @@ public record MoneyFlowDTO(FlowPointDTO source, FlowPointDTO destination) {
                     FlowPointDTO.creatorWallet(owner));
             case PAYOUT -> new MoneyFlowDTO(FlowPointDTO.creatorWallet(owner), FlowPointDTO.tron(tronAddress));
             case REFERRAL_REWARD -> new MoneyFlowDTO(FlowPointDTO.partnerProgram(), FlowPointDTO.customerWallet(owner));
+            case ADMIN_CREDIT -> new MoneyFlowDTO(FlowPointDTO.admin(transaction.getActor()),
+                    owner != null && owner.getRole() == Role.CREATOR
+                            ? FlowPointDTO.creatorWallet(owner)
+                            : FlowPointDTO.customerWallet(owner));
         };
     }
 }

@@ -280,7 +280,7 @@ class AuthServiceImplTest {
 
         assertThat(me.role()).isEqualTo("CUSTOMER");
         assertThat(me.tabs()).extracting(CabinetTabDTO::key)
-                .containsExactly("OVERVIEW", "CAMPAIGNS", "WALLET", "PROFILE");
+                .containsExactly("OVERVIEW", "CAMPAIGNS", "WALLET", "RATING", "PROFILE");
         assertThat(me.tabs().get(0).path()).isEqualTo("/app");
         assertThat(me.tabs().get(0).exact()).isTrue();
         assertThat(me.tabs().get(1).label()).isEqualTo("Мои кампании");
@@ -297,7 +297,7 @@ class AuthServiceImplTest {
         CurrentUserDTO me = authService.me();
 
         assertThat(me.tabs()).extracting(CabinetTabDTO::key)
-                .containsExactly("REFERRAL", "OVERVIEW", "CAMPAIGNS", "WALLET", "PROFILE");
+                .containsExactly("REFERRAL", "OVERVIEW", "CAMPAIGNS", "WALLET", "RATING", "PROFILE");
         assertThat(me.tabs().get(0).path()).isEqualTo("/app/referral");
     }
 
@@ -308,5 +308,80 @@ class AuthServiceImplTest {
                 .isInstanceOf(ResponseStatusException.class)
                 .extracting(e -> ((ResponseStatusException) e).getStatusCode())
                 .isEqualTo(HttpStatus.BAD_REQUEST);
+    }
+
+    @Test
+    void telegramAccountAddsFreeEmailByCode() {
+        User tgUser = User.builder().id(5L).username("tg:555").name("Аня").role(Role.CREATOR).build();
+        when(currentUserService.require()).thenReturn(tgUser);
+        when(userRepository.existsByUsername(EMAIL)).thenReturn(false);
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
+
+        authService.requestEmailLink(" Creator@Traffic.ru ");
+
+        verify(emailService).sendEmail(eq(EMAIL), anyString(), anyString());
+
+        LoginCode code = freshCode("654321");
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.of(code));
+        when(jwtTokenService.createToken(EMAIL, Role.CREATOR, "Аня")).thenReturn("jwt-email");
+
+        AuthResponseDTO response = authService.confirmEmailLink(EMAIL, " 654321 ");
+
+        assertThat(tgUser.getUsername()).isEqualTo(EMAIL);
+        assertThat(code.getUsed()).isTrue();
+        assertThat(response.token()).isEqualTo("jwt-email");
+        assertThat(response.email()).isEqualTo(EMAIL);
+        verify(userRepository).save(tgUser);
+    }
+
+    @Test
+    void emailLinkRejectsAccountThatAlreadyHasEmail() {
+        when(currentUserService.require()).thenReturn(verifiedUser(Role.CREATOR));
+
+        assertThatThrownBy(() -> authService.requestEmailLink("new@traffic.ru"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+                    assertThat(e.getReason()).isEqualTo("У этой учётки уже есть почта.");
+                });
+        verify(emailService, never()).sendEmail(anyString(), anyString(), anyString());
+    }
+
+    @Test
+    void emailLinkRejectsTakenOrTelegramLikeEmail() {
+        User tgUser = User.builder().id(5L).username("tg:555").name("Аня").role(Role.CREATOR).build();
+        when(currentUserService.require()).thenReturn(tgUser);
+        when(userRepository.existsByUsername(EMAIL)).thenReturn(true);
+
+        assertThatThrownBy(() -> authService.confirmEmailLink(EMAIL, "123456"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+                    assertThat(e.getReason()).startsWith("Эта почта уже зарегистрирована в Offer");
+                });
+        assertThatThrownBy(() -> authService.requestEmailLink("tg:777"))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode()).isEqualTo(HttpStatus.CONFLICT));
+        assertThat(tgUser.getUsername()).isEqualTo("tg:555");
+        verify(loginCodeStore, never()).getLatestActive(anyString());
+    }
+
+    @Test
+    void confirmEmailLinkWithNullCodeIsWrongCode() {
+        User tgUser = User.builder().id(5L).username("tg:555").name("Аня").role(Role.CREATOR).build();
+        when(currentUserService.require()).thenReturn(tgUser);
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.of(freshCode("123456")));
+
+        assertThatThrownBy(() -> authService.confirmEmailLink(EMAIL, null))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getReason()).isEqualTo("Неверный код. Проверьте письмо."));
+        assertThat(tgUser.getUsername()).isEqualTo("tg:555");
+    }
+
+    @Test
+    void verifyWithoutActiveCodeAsksForNewOne() {
+        when(loginCodeStore.getLatestActive(EMAIL)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> authService.verify(EMAIL, null))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getReason()).isEqualTo("Код не найден. Запросите новый."));
     }
 }

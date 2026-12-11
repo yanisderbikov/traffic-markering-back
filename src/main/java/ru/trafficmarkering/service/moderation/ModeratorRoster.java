@@ -235,7 +235,7 @@ public class ModeratorRoster {
         Moderator moderator = tx.execute(status -> {
             Moderator found = username == null ? null : moderators.findByUsername(username).orElse(null);
             if (found == null) {
-                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Менеджера @" + rawUsername + " нет в списке");
+                throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Менеджера @" + (username != null ? username : rawUsername) + " нет в списке");
             }
             found.setPaused(!active);
             found.setMissedInRow(0);

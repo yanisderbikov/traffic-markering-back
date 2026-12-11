@@ -13,7 +13,7 @@ public record FraudApplicationDTO(
         String creatorEmail,
         @Schema(description = "Подписчики аккаунта креатора на площадке ролика; null — неизвестно") Long creatorFollowers,
         @Schema(description = "Последний замер с метриками; null — замеров ещё не было") ViewSnapshotDTO latestSnapshot,
-        @Schema(description = "Начислено, но ещё не зачислено в кошелёк, в копейках") Long uncreditedKopecks,
+        @Schema(description = "Начислено, но ещё не зачислено в кошелёк, в центах") Long uncreditedKopecks,
         String fraudCheckedAt,
         String fraudReviewedAt,
         @Schema(description = "Имя админа, принявшего решение") String fraudReviewedBy,

@@ -28,6 +28,7 @@ import ru.trafficmarkering.repository.SaverTransfer;
 import ru.trafficmarkering.repository.SaverWallet;
 import ru.trafficmarkering.repository.SaverWalletTransaction;
 import ru.trafficmarkering.service.auth.CurrentUserService;
+import ru.trafficmarkering.service.transfer.TransferService;
 import ru.trafficmarkering.service.partner.ReferralRewardService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
 import ru.trafficmarkering.service.storage.FileStorage;
@@ -87,7 +88,7 @@ class TransferServiceImplTest {
         when(currentUserService.require(Role.FINANCE_MANAGER)).thenReturn(finance);
         when(currentUserService.require(Role.CUSTOMER)).thenReturn(customer);
         when(walletService.topUpTronAddress()).thenReturn(PLATFORM_TRON);
-        when(usdtRateService.current()).thenReturn(rate("86.76"));
+        when(usdtRateService.current()).thenReturn(rate("1"));
         when(walletService.requireCustomer(3L)).thenReturn(customer);
         when(saverWallet.save(any(Wallet.class))).thenAnswer(inv -> inv.getArgument(0));
         when(saverWalletTransaction.save(any(WalletTransaction.class))).thenAnswer(inv -> {
@@ -113,7 +114,7 @@ class TransferServiceImplTest {
     }
 
     private UsdtRateDTO rate(String askPrice) {
-        return new UsdtRateDTO(new BigDecimal(askPrice), new BigDecimal(askPrice), Instant.now().toString(), "Rapira");
+        return new UsdtRateDTO(new BigDecimal(askPrice), new BigDecimal(askPrice), Instant.now().toString(), "fixed");
     }
 
     private WalletTransaction topUp(WalletTransactionStatus status) {
@@ -142,7 +143,7 @@ class TransferServiceImplTest {
         assertThat(detail.transfer().tronAddress()).isEqualTo(PLATFORM_TRON);
         assertThat(detail.transfer().proofs()).isEmpty();
         assertThat(detail.transfer().sentAt()).isNull();
-        assertThat(detail.transfer().usdtRate()).isEqualByComparingTo("86.76");
+        assertThat(detail.transfer().usdtRate()).isEqualByComparingTo("1");
         assertThat(detail.transfer().commissionKopecks()).isEqualTo(250_00L);
         assertThat(detail.transfer().transferKopecks()).isEqualTo(2_750_00L);
         assertThat(Instant.parse(detail.transfer().expiresAt()))
@@ -204,7 +205,7 @@ class TransferServiceImplTest {
         OperationDetailDTO paid = service.markTopUpPaid(transaction.getPublicId(),
                 TopUpPaidRequestDTO.builder().proofKeys(PROOFS).build());
 
-        assertThat(paid.transfer().usdtRate()).isEqualByComparingTo("86.76");
+        assertThat(paid.transfer().usdtRate()).isEqualByComparingTo("1");
     }
 
     @Test
@@ -212,7 +213,7 @@ class TransferServiceImplTest {
         when(getterTransfer.getWithoutUsdtRate(any())).thenReturn(List.of(payout));
 
         assertThat(service.fixMissingUsdtRates()).isEqualTo(1);
-        assertThat(payout.getUsdtRate()).isEqualByComparingTo("86.76");
+        assertThat(payout.getUsdtRate()).isEqualByComparingTo("1");
         verify(saverTransfer).save(payout);
     }
 
@@ -356,7 +357,7 @@ class TransferServiceImplTest {
         assertThat(detail.transaction().status()).isEqualTo("SENT");
         assertThat(detail.transaction().destination().label()).isEqualTo("TRON · " + TRON);
         assertThat(detail.transfer().tronAddress()).isEqualTo(TRON);
-        assertThat(detail.transfer().usdtRate()).isEqualByComparingTo("86.76");
+        assertThat(detail.transfer().usdtRate()).isEqualByComparingTo("1");
         assertThat(detail.transfer().expiresAt()).isNotNull();
         assertThat(detail.transfer().commissionKopecks()).isEqualTo(40_00L);
         assertThat(detail.transfer().transferKopecks()).isEqualTo(360_00L);
@@ -499,5 +500,72 @@ class TransferServiceImplTest {
         assertThat(rows.get(0).status()).isEqualTo("PENDING");
         assertThat(rows.get(0).destination().label()).isEqualTo("TRON · " + TRON);
         assertThat(rows.get(1).destination().label()).isEqualTo("Кошелёк TRON");
+    }
+
+    @Test
+    void topUpsListPutsOpenRequestsFirst() {
+        WalletTransaction confirmed = WalletTransaction.builder().id(301L).publicId("TU000301").wallet(customerWallet)
+                .type(WalletTransactionType.TOP_UP).amountKopecks(100_00L).balanceAfterKopecks(0L)
+                .status(WalletTransactionStatus.CONFIRMED).createdAt(Instant.now().plusSeconds(60)).build();
+        WalletTransaction open = topUp(WalletTransactionStatus.PENDING);
+        when(getterWalletTransaction.getByType(WalletTransactionType.TOP_UP)).thenReturn(List.of(confirmed, open));
+
+        List<OperationRowDTO> rows = service.topUps();
+
+        assertThat(rows).extracting(OperationRowDTO::publicId).containsExactly("TU000300", "TU000301");
+        verify(currentUserService).require(Role.FINANCE_MANAGER);
+    }
+
+    @Test
+    void markPayoutSentRefusesTopUp() {
+        topUp(WalletTransactionStatus.PENDING);
+
+        assertThatThrownBy(() -> service.markPayoutSent("TU000300",
+                TransferSentRequestDTO.builder().txId("tx").proofKeys(PROOFS).build()))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.getReason()).isEqualTo("Это не заявка на выплату");
+                });
+    }
+
+    @Test
+    void cancelTopUpRefusesOwnWithdrawal() {
+        WalletTransaction withdrawal = WalletTransaction.builder().id(400L).publicId("WD000400").wallet(customerWallet)
+                .type(WalletTransactionType.WITHDRAWAL).amountKopecks(-100_00L).balanceAfterKopecks(900_00L)
+                .status(WalletTransactionStatus.PENDING).build();
+        when(getterWalletTransaction.getByPublicIdForUpdate("WD000400")).thenReturn(Optional.of(withdrawal));
+
+        assertThatThrownBy(() -> service.cancelTopUp("WD000400"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(e.getReason()).isEqualTo("Это не заявка на пополнение");
+                });
+        assertThat(withdrawal.getStatus()).isEqualTo(WalletTransactionStatus.PENDING);
+    }
+
+    @Test
+    void confirmTopUpWithoutTransferIsNotFoundAndKeepsBalance() {
+        topUp(WalletTransactionStatus.SENT);
+        when(getterTransfer.getByTransactionId(300L)).thenReturn(Optional.empty());
+
+        assertThatThrownBy(() -> service.confirmTopUp("TU000300"))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode()).isEqualTo(HttpStatus.NOT_FOUND);
+                    assertThat(e.getReason()).isEqualTo("Перевод не найден для операции TU000300");
+                });
+        assertThat(customerWallet.balance()).isEqualTo(1_000_00L);
+    }
+
+    @Test
+    void rateBootstrapNeverBreaksStartup() {
+        TransferService transfers = mock(TransferService.class);
+        when(transfers.fixMissingUsdtRates()).thenReturn(2).thenReturn(0).thenThrow(new IllegalStateException("нет курса"));
+        TransferRateBootstrap bootstrap = new TransferRateBootstrap(transfers);
+
+        bootstrap.run(null);
+        bootstrap.run(null);
+        bootstrap.run(null);
+
+        verify(transfers, org.mockito.Mockito.times(3)).fixMissingUsdtRates();
     }
 }
