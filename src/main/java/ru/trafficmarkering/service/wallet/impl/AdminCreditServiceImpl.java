@@ -62,7 +62,7 @@ class AdminCreditServiceImpl implements AdminCreditService {
                 .transaction(transaction)
                 .commissionKopecks(0L)
                 .build();
-        transfer.send(admin, txId, proofKeys, comment);
+        transfer.send(admin, txId, proofKeys, null);
         transfer.confirm(admin);
         saverTransfer.save(transfer);
         log.info("Супер-админ {} зачислил {} центов на кошелёк пользователя {} по транзакции {} (операция {})",
