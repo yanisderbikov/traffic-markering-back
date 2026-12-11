@@ -44,7 +44,7 @@ class AdminCreditServiceImpl implements AdminCreditService {
                            UserRepository userRepository,
                            CurrentUserService currentUserService,
                            @Value("${wallet.admin-credit-environment}") String creditEnvironment,
-                           @Value("${RAILWAY_ENVIRONMENT_NAME:development}") String currentEnvironment) {
+                           @Value("${RAILWAY_ENVIRONMENT_NAME:}") String currentEnvironment) {
         this(ledger, operationReader, userRepository, currentUserService,
                 creditEnvironment.equals(currentEnvironment));
     }
