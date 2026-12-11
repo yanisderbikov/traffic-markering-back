@@ -281,7 +281,9 @@ class TransferServiceImpl implements TransferService {
      */
     private void requireNotCreditedManually(Transfer transfer) {
         getterTransfer.getCreditedByTxIdForUpdate(transfer.getTxId()).stream()
-                .filter(other -> other.getTransaction().getType() == WalletTransactionType.ADMIN_CREDIT)
+                .filter(other -> !other.getId().equals(transfer.getId()))
+                .filter(other -> other.getTransaction().getType() == WalletTransactionType.ADMIN_CREDIT
+                        || other.getTransaction().getStatus() == WalletTransactionStatus.CONFIRMED)
                 .findFirst()
                 .ifPresent(other -> {
                     throw new ResponseStatusException(HttpStatus.CONFLICT,
