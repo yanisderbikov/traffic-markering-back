@@ -22,6 +22,8 @@ import java.util.Optional;
  *     <li>креаторы и заказчики — учётки с подтверждённой почтой, «новые» — подтверждённые за период;</li>
  *     <li>опубликованные видео — отклики с роликом, прошедшие модерацию (APPROVED и COMPLETED),
  *     дата — публикации на площадке, а если площадка её не отдала — создания отклика;</li>
+ *     <li>пополнено — подтверждённые пополнения и ручные зачисления супер-админа с номером транзакции
+ *     (старые зачисления без перевода не считаются);</li>
  *     <li>рекламный оборот — начисления креаторам за просмотры: за всё время это сумма
  *     campaign.spent_kopecks, за период — проводки EARNING;</li>
  *     <li>комиссия — с подтверждённых пополнений, выводов и выплат, партнёрские вознаграждения
@@ -34,6 +36,9 @@ import java.util.Optional;
 class PlatformStatsManager implements GetterPlatformStats {
 
     private static final String PUBLISHED = "a.video_url is not null and a.status in ('APPROVED', 'COMPLETED')";
+
+    /** Деньги, пришедшие на платформу: подтверждённые пополнения и ручные зачисления с переводом (join по transfer) */
+    private static final String TOPPED_UP = "(tx.type = 'TOP_UP' and tx.status = 'CONFIRMED' or tx.type = 'ADMIN_CREDIT')";
 
     private static final String STATS_SQL = "select "
             + "(select count(*) from users where role = 'CREATOR' and verified_at is not null), "
@@ -49,9 +54,9 @@ class PlatformStatsManager implements GetterPlatformStats {
             + "(select coalesce(sum(amount_kopecks), 0) from wallet_transaction "
             + " where type = 'EARNING' and status not in ('REJECTED', 'CANCELLED') and created_at >= :since), "
             + "(select coalesce(sum(tx.amount_kopecks), 0) from transfer t join wallet_transaction tx on tx.id = t.transaction_id "
-            + " where tx.type = 'TOP_UP' and tx.status = 'CONFIRMED'), "
+            + " where " + TOPPED_UP + "), "
             + "(select coalesce(sum(tx.amount_kopecks), 0) from transfer t join wallet_transaction tx on tx.id = t.transaction_id "
-            + " where tx.type = 'TOP_UP' and tx.status = 'CONFIRMED' and t.confirmed_at >= :since), "
+            + " where " + TOPPED_UP + " and t.confirmed_at >= :since), "
             + "(select coalesce(sum(t.commission_kopecks), 0) from transfer t join wallet_transaction tx on tx.id = t.transaction_id "
             + " where tx.status = 'CONFIRMED'), "
             + "(select coalesce(sum(t.commission_kopecks), 0) from transfer t join wallet_transaction tx on tx.id = t.transaction_id "
@@ -80,7 +85,7 @@ class PlatformStatsManager implements GetterPlatformStats {
             + "(select coalesce(sum(tx.amount_kopecks), 0) from wallet_transaction tx where tx.type = 'EARNING'"
             + " and tx.status not in ('REJECTED', 'CANCELLED') and tx.created_at" + IN_BUCKET.formatted("tx.created_at") + "), "
             + "(select coalesce(sum(tx.amount_kopecks), 0) from transfer t join wallet_transaction tx on tx.id = t.transaction_id"
-            + " where tx.type = 'TOP_UP' and tx.status = 'CONFIRMED' and t.confirmed_at" + IN_BUCKET.formatted("t.confirmed_at") + "), "
+            + " where " + TOPPED_UP + " and t.confirmed_at" + IN_BUCKET.formatted("t.confirmed_at") + "), "
             + "(select coalesce(sum(t.commission_kopecks), 0) from transfer t join wallet_transaction tx on tx.id = t.transaction_id"
             + " where tx.status = 'CONFIRMED' and t.confirmed_at" + IN_BUCKET.formatted("t.confirmed_at") + "), "
             + "(select coalesce(sum(r.reward_kopecks), 0) from referral_reward r where r.created_at" + IN_BUCKET.formatted("r.created_at") + ") "

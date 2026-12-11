@@ -25,12 +25,12 @@ class OperationReaderImpl implements OperationReader {
 
     @Override
     public List<OperationRowDTO> rows(List<WalletTransaction> transactions) {
-        Set<Long> externalIds = transactions.stream()
-                .filter(transaction -> transaction.getType().isExternal())
+        Set<Long> withTransfer = transactions.stream()
+                .filter(transaction -> transaction.getType().hasTransfer())
                 .map(WalletTransaction::getId)
                 .collect(Collectors.toSet());
-        Map<Long, Transfer> transfers = externalIds.isEmpty() ? Map.of()
-                : getterTransfer.getByTransactionIds(externalIds).stream()
+        Map<Long, Transfer> transfers = withTransfer.isEmpty() ? Map.of()
+                : getterTransfer.getByTransactionIds(withTransfer).stream()
                 .collect(Collectors.toMap(transfer -> transfer.getTransaction().getId(), Function.identity()));
         return transactions.stream()
                 .map(transaction -> OperationRowDTO.from(transaction, transfers.get(transaction.getId())))
@@ -39,7 +39,7 @@ class OperationReaderImpl implements OperationReader {
 
     @Override
     public OperationDetailDTO detail(WalletTransaction transaction) {
-        Transfer transfer = transaction.getType().isExternal()
+        Transfer transfer = transaction.getType().hasTransfer()
                 ? getterTransfer.getByTransactionId(transaction.getId()).orElse(null)
                 : null;
         return detail(transaction, transfer);

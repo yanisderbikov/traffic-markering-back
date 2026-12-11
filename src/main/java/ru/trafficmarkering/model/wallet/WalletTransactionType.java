@@ -8,7 +8,7 @@ public enum WalletTransactionType {
     EARNING("Начисление за просмотры"),
     PAYOUT("Выплата USDT (TRC-20)"),
     REFERRAL_REWARD("Партнёрское вознаграждение"),
-    /** Деньги из воздуха: админ зачислил вручную, без перевода. Включается только флагом окружения (dev) */
+    /** Супер-админ зачислил деньги, пришедшие напрямую мимо заявки: с номером транзакции, без комиссии */
     ADMIN_CREDIT("Начисление администратором");
 
     private final String description;
@@ -23,6 +23,11 @@ public enum WalletTransactionType {
 
     public boolean isExternal() {
         return this == TOP_UP || this == WITHDRAWAL || this == PAYOUT;
+    }
+
+    /** У операции есть перевод вне платформы (Transfer): внешние операции и ручное зачисление */
+    public boolean hasTransfer() {
+        return isExternal() || this == ADMIN_CREDIT;
     }
 
     public boolean settlesOnConfirm() {

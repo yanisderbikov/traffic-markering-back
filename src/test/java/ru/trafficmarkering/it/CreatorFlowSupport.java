@@ -60,10 +60,11 @@ abstract class CreatorFlowSupport extends BusinessTest {
         return getAs(token, "/api/auth/me").andExpect(status().isOk()).json().get("id").asLong();
     }
 
-    /** Заказчик с деньгами на кошельке: супер-админ зачисляет их напрямую (dev-проводка ADMIN_CREDIT) */
+    /** Заказчик с деньгами на кошельке: супер-админ зачисляет их вручную (проводка ADMIN_CREDIT) */
     Actor fundedCustomer(long kopecks) {
         Actor customer = newCustomer();
-        postAs(superAdmin(), Map.of("amountKopecks", kopecks, "comment", "Деньги на тест"),
+        postAs(superAdmin(), Map.of("amountKopecks", kopecks, "txId", "it-credit-" + UUID.randomUUID(),
+                        "comment", "Деньги на тест"),
                 "/api/superadmin/users/{id}/wallet-credit", customer.id())
                 .andExpect(status().isCreated());
         return customer;

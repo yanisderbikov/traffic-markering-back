@@ -189,6 +189,7 @@ class TransferServiceImpl implements TransferService {
                     "Заявка уже закрыта: " + transaction.getStatus().getDescription().toLowerCase());
         }
         Transfer transfer = requireTransfer(transaction);
+        requireNotCreditedManually(transfer);
         ledger.settle(transaction, WalletTransactionStatus.CONFIRMED);
         transfer.confirm(actor);
         saverTransfer.save(transfer);
@@ -274,7 +275,19 @@ class TransferServiceImpl implements TransferService {
         return saverTransfer.save(transfer);
     }
 
-    private WalletTransaction requireExternal(String publicId) {
+    /** Этот же перевод супер-админ уже зачислил вручную — второе зачисление удвоило бы деньги */
+    private void requireNotCreditedManually(Transfer transfer) {
+        getterTransfer.getCreditedByTxId(transfer.getTxId()).stream()
+                .filter(other -> other.getTransaction().getType() == WalletTransactionType.ADMIN_CREDIT)
+                .findFirst()
+                .ifPresent(other -> {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT,
+                            "Транзакция " + transfer.getTxId() + " уже зачислена вручную: операция "
+                                    + other.getTransaction().getPublicId() + ". Отклоните эту заявку");
+                });
+    }
+
+        private WalletTransaction requireExternal(String publicId) {
         return requireExternal(publicId, transaction -> true);
     }
 

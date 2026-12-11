@@ -30,4 +30,10 @@ interface TransferRepo extends JpaRepository<Transfer, Long> {
 
     @Query("select t from Transfer t join t.transaction tx where t.usdtRate is null and tx.status in :statuses")
     List<Transfer> findWithoutUsdtRate(@Param("statuses") Collection<WalletTransactionStatus> statuses);
+
+    @Query("select t from Transfer t join fetch t.transaction tx where lower(t.txId) = lower(:txId) "
+            + "and tx.type in :types and tx.status not in :closed")
+    List<Transfer> findByTxId(@Param("txId") String txId,
+                              @Param("types") Collection<WalletTransactionType> types,
+                              @Param("closed") Collection<WalletTransactionStatus> closed);
 }
