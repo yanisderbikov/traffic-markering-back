@@ -1,18 +1,21 @@
 name: claude-release-pr
 
 # Релизный PR dev → main с описанием от Claude.
-# После пуша в dev: если открытого PR ещё нет, а в dev есть новые коммиты — Claude создаёт его
-# (и на открытие PR запускается ревью). Если PR уже открыт — ничего не делает, токены не тратятся.
+# После пуша в dev: если открытого PR ещё нет, а в dev есть новые коммиты — workflow запускает сам себя
+# через workflow_dispatch (action не работает на событии push), и Claude создаёт PR; на открытие PR
+# запускается ревью. Если PR уже открыт — ничего не делает, токены не тратятся.
 # Обновить описание открытого PR — кнопка «Run workflow» у этого workflow во вкладке Actions.
 # PR создаёт приложение Claude, а не GITHUB_TOKEN: иначе на нём не запустились бы тесты и ревью.
-# Нужно то же, что и для claude-review.yml: приложение Claude и секрет ANTHROPIC_API_KEY.
+# Нужно то же, что и для claude-review.yml: приложение Claude и секрет ANTHROPIC_API_KEY
+# (или CLAUDE_CODE_OAUTH_TOKEN от подписки).
 on:
   push:
     branches: [dev]
   workflow_dispatch:
 
 concurrency:
-  group: claude-release-pr
+  # Пуш не должен отменять идущий запуск Claude: у них разные группы
+  group: claude-release-pr-${{ github.event_name }}
   cancel-in-progress: true
 
 jobs:
@@ -24,6 +27,7 @@ jobs:
       pull-requests: write
       issues: write
       id-token: write
+      actions: write
     steps:
       - name: Нужен ли Claude
         id: check
@@ -33,11 +37,14 @@ jobs:
           ahead=$(gh api "repos/${{ github.repository }}/compare/main...dev" -q .ahead_by)
           open=$(gh pr list -R ${{ github.repository }} --base main --head dev --state open --json number -q length)
           echo "В dev коммитов, которых нет в main: $ahead; открытых PR dev → main: $open"
-          if [ "$ahead" -gt 0 ] && { [ "$open" -eq 0 ] || [ "${{ github.event_name }}" = workflow_dispatch ]; }; then
-            echo "run=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "run=false" >> "$GITHUB_OUTPUT"
+          run=false
+          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+            [ "$ahead" -gt 0 ] && run=true
+          elif [ "$ahead" -gt 0 ] && [ "$open" -eq 0 ]; then
+            echo "PR нет — запускаем Claude отдельным запуском workflow_dispatch"
+            gh workflow run claude-release-pr.yml -R ${{ github.repository }} --ref dev
           fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v4
         if: steps.check.outputs.run == 'true'
@@ -49,6 +56,7 @@ jobs:
         if: steps.check.outputs.run == 'true'
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt: |
             REPO: ${{ github.repository }}
 
