@@ -50,6 +50,8 @@ class CreatorRatingBusinessTest extends CustomerMoneySupport {
         // Начисления за просмотры по объявлению — так их проводит начисление по откликам
         earn(creatorId, campaign.get("id").asText(), 600_000_00L);
         earn(creatorId, campaign.get("id").asText(), 400_000_00L);
+        // Отклонённое начисление в рейтинг не идёт — его отсекает агрегирующий запрос
+        earn(creatorId, campaign.get("id").asText(), 777_00L, WalletTransactionStatus.REJECTED);
         resetRatingCache();
 
         JsonNode detail = getAs(customer, "/api/rating/creators/{id}", creatorId).andExpect(status().isOk()).json();
@@ -77,11 +79,15 @@ class CreatorRatingBusinessTest extends CustomerMoneySupport {
     }
 
     private void earn(long creatorId, String campaignId, long amountKopecks) {
+        earn(creatorId, campaignId, amountKopecks, WalletTransactionStatus.DONE);
+    }
+
+    private void earn(long creatorId, String campaignId, long amountKopecks, WalletTransactionStatus earningStatus) {
         tx.executeWithoutResult(status -> {
             User creator = users.findById(creatorId).orElseThrow();
             Campaign campaign = campaigns.getById(UUID.fromString(campaignId)).orElseThrow();
             ledger.post(ledger.lockWallet(creator), WalletTransactionType.EARNING, amountKopecks,
-                    WalletTransactionStatus.DONE, campaign, null, "Просмотры");
+                    earningStatus, campaign, null, "Просмотры");
         });
     }
 

@@ -9,6 +9,7 @@ import lombok.extern.log4j.Log4j2;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.dto.rating.CreatorCampaignEarningDTO;
@@ -25,10 +26,12 @@ import java.time.Duration;
 import java.util.List;
 
 /**
- * Рейтинг через Guava {@link LoadingCache}: сводка считается при первом запросе
- * и живёт {@code rating.cache-ttl} (по умолчанию час). Пока она свежая, плашка на главной,
- * страница рейтинга и страница креатора читают её без единого запроса в базу.
- * Если в момент пересчёта придут несколько запросов, считать будет только один из них.
+ * Рейтинг через Guava {@link LoadingCache}: сводка живёт {@code rating.cache-ttl} (по умолчанию час).
+ * Пока она свежая, плашка на главной, страница рейтинга и страница креатора читают её
+ * без единого запроса в базу. Пересчитывает её фоновая задача {@link #warm()} — чаще, чем истекает
+ * срок, поэтому пользовательский запрос на пересчёт не попадает: пока идёт пересчёт, все получают
+ * прежнюю сводку. Считать на запросе приходится, только если задача ещё не успела отработать
+ * после старта или пересчёт подряд падал до истечения срока; тогда считает один запрос из пришедших.
  */
 @Service
 @Log4j2
@@ -96,6 +99,17 @@ class CreatorRatingServiceImpl implements CreatorRatingService {
                 standing.lastEarningAt() != null ? standing.lastEarningAt().toString() : null,
                 standing.campaigns().stream().map(CreatorCampaignEarningDTO::from).toList(),
                 snapshot.calculatedAt().toString());
+    }
+
+    /**
+     * Пересчёт по расписанию. Guava {@code refresh} отдаёт старую сводку, пока считает новую,
+     * а при ошибке оставляет старую — её срок не продлевается, и при долгой поломке рейтинг
+     * дойдёт до ошибки на запросе, а не будет вечно показывать устаревшие места.
+     */
+    @Scheduled(fixedDelayString = "${rating.refresh-ms:1800000}",
+            initialDelayString = "${rating.refresh-initial-delay-ms:20000}")
+    void warm() {
+        cache.refresh(SNAPSHOT);
     }
 
     private CreatorRatingSnapshot snapshot() {

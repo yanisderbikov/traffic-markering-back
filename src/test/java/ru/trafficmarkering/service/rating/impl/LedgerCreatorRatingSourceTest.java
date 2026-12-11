@@ -1,14 +1,9 @@
 package ru.trafficmarkering.service.rating.impl;
 
 import org.junit.jupiter.api.Test;
-import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.model.User;
-import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.profile.CreatorProfile;
-import ru.trafficmarkering.model.wallet.Wallet;
-import ru.trafficmarkering.model.wallet.WalletTransaction;
-import ru.trafficmarkering.model.wallet.WalletTransactionStatus;
-import ru.trafficmarkering.model.wallet.WalletTransactionType;
+import ru.trafficmarkering.repository.CreatorEarningTotal;
 import ru.trafficmarkering.repository.GetterCreatorProfile;
 import ru.trafficmarkering.repository.GetterWalletTransaction;
 import ru.trafficmarkering.service.rating.CreatorRatingSnapshot;
@@ -21,6 +16,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.tuple;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 class LedgerCreatorRatingSourceTest {
@@ -30,22 +27,15 @@ class LedgerCreatorRatingSourceTest {
     private final LedgerCreatorRatingSource source =
             new LedgerCreatorRatingSource(getterWalletTransaction, getterCreatorProfile);
 
-    private final User anna = user(1L, "Аня", Role.CREATOR);
-    private final User boris = user(2L, "Борис", Role.CREATOR);
-    private final User customer = user(3L, "Заказчик", Role.CUSTOMER);
-    private final Campaign shoes = campaign("AAA111", "Кроссовки");
-    private final Campaign coffee = campaign("BBB222", "Кофе");
-
     @Test
-    void sumsEarningsPerCreatorAndCampaignAndSortsByTotal() {
-        when(getterWalletTransaction.getByType(WalletTransactionType.EARNING)).thenReturn(List.of(
-                earning(anna, shoes, 100_00L, "2026-12-01T10:00:00Z"),
-                earning(anna, shoes, 50_00L, "2026-12-03T10:00:00Z"),
-                earning(anna, coffee, 20_00L, "2026-12-02T10:00:00Z"),
-                earning(boris, coffee, 500_00L, "2026-12-04T10:00:00Z")));
+    void sumsCampaignTotalsPerCreatorAndSortsByTotal() {
+        when(getterWalletTransaction.getCreatorEarningTotals()).thenReturn(List.of(
+                total(1L, "Аня", "AAA111", "Кроссовки", 150_00L, 2, "2026-12-03T10:00:00Z"),
+                total(1L, "Аня", "BBB222", "Кофе", 20_00L, 1, "2026-12-02T10:00:00Z"),
+                total(2L, "Борис", "BBB222", "Кофе", 500_00L, 1, "2026-12-04T10:00:00Z")));
         when(getterCreatorProfile.getAllByUserIds(any())).thenReturn(List.of(
-                CreatorProfile.builder().user(boris).displayName("  Boris Shorts ").build(),
-                CreatorProfile.builder().user(anna).displayName(" ").build()));
+                CreatorProfile.builder().user(user(2L)).displayName("  Boris Shorts ").build(),
+                CreatorProfile.builder().user(user(1L)).displayName(" ").build()));
 
         CreatorRatingSnapshot snapshot = source.load();
 
@@ -64,19 +54,12 @@ class LedgerCreatorRatingSourceTest {
     }
 
     @Test
-    void skipsNonCreatorsCancelledAndDeletedCampaignsKeepTheirMoney() {
-        WalletTransaction rejected = earning(anna, shoes, 999_00L, "2026-12-01T10:00:00Z");
-        rejected.setStatus(WalletTransactionStatus.REJECTED);
-        when(getterWalletTransaction.getByType(WalletTransactionType.EARNING)).thenReturn(List.of(
-                rejected,
-                earning(customer, shoes, 1_000_00L, "2026-12-01T10:00:00Z"),
-                earning(anna, null, 30_00L, "2026-12-01T10:00:00Z")));
+    void deletedCampaignKeepsItsMoneyUnderPlaceholderTitle() {
+        when(getterWalletTransaction.getCreatorEarningTotals()).thenReturn(List.of(
+                total(1L, "Аня", null, null, 30_00L, 1, "2026-12-01T10:00:00Z")));
 
-        CreatorRatingSnapshot snapshot = source.load();
+        CreatorStanding standing = source.load().standings().get(0);
 
-        assertThat(snapshot.standings()).hasSize(1);
-        CreatorStanding standing = snapshot.standings().get(0);
-        assertThat(standing.userId()).isEqualTo(1L);
         assertThat(standing.earnedKopecks()).isEqualTo(30_00L);
         assertThat(standing.campaigns().get(0).campaignPublicId()).isNull();
         assertThat(standing.campaigns().get(0).campaignTitle()).isEqualTo("Объявление удалено");
@@ -84,13 +67,11 @@ class LedgerCreatorRatingSourceTest {
 
     @Test
     void neverShowsEmailAsName() {
-        User emailNamed = user(7L, "danya@gmail.com", Role.CREATOR);
-        User profileWithEmail = user(8L, "Даня", Role.CREATOR);
-        when(getterWalletTransaction.getByType(WalletTransactionType.EARNING)).thenReturn(List.of(
-                earning(emailNamed, shoes, 200_00L, "2026-12-01T10:00:00Z"),
-                earning(profileWithEmail, shoes, 100_00L, "2026-12-01T10:00:00Z")));
+        when(getterWalletTransaction.getCreatorEarningTotals()).thenReturn(List.of(
+                total(7L, "danya@gmail.com", "AAA111", "Кроссовки", 200_00L, 1, "2026-12-01T10:00:00Z"),
+                total(8L, "Даня", "AAA111", "Кроссовки", 100_00L, 1, "2026-12-01T10:00:00Z")));
         when(getterCreatorProfile.getAllByUserIds(any())).thenReturn(List.of(
-                CreatorProfile.builder().user(profileWithEmail).displayName("Даня (dan@ya.ru)").build()));
+                CreatorProfile.builder().user(user(8L)).displayName("Даня (dan@ya.ru)").build()));
 
         assertThat(source.load().standings()).extracting(CreatorStanding::name)
                 .containsExactly("Креатор #7", "Даня");
@@ -98,38 +79,50 @@ class LedgerCreatorRatingSourceTest {
 
     @Test
     void publicNameKeepsOrdinaryNamesAndFallsBackToNumber() {
-        assertThat(LedgerCreatorRatingSource.publicName(1L, " Boris ", "Борис")).isEqualTo("Boris");
-        assertThat(LedgerCreatorRatingSource.publicName(1L, null, "@boris_shorts")).isEqualTo("@boris_shorts");
-        assertThat(LedgerCreatorRatingSource.publicName(1L, "a@b.co", "ANNA@MAIL.RU")).isEqualTo("Креатор #1");
-        assertThat(LedgerCreatorRatingSource.publicName(2L, " ", null)).isEqualTo("Креатор #2");
+        assertThat(LedgerCreatorRatingSource.publicName(1L, " Boris ", "Борис", "b@x.ru")).isEqualTo("Boris");
+        assertThat(LedgerCreatorRatingSource.publicName(1L, null, "@boris_shorts", "b@x.ru")).isEqualTo("@boris_shorts");
+        assertThat(LedgerCreatorRatingSource.publicName(1L, "a@b.co", "ANNA@MAIL.RU", "anna@mail.ru"))
+                .isEqualTo("Креатор #1");
+        assertThat(LedgerCreatorRatingSource.publicName(2L, " ", null, null)).isEqualTo("Креатор #2");
+        assertThat(LedgerCreatorRatingSource.publicName(3L, null, "Иван", "tg:12345")).isEqualTo("Иван");
+    }
+
+    @Test
+    void hidesAccountNameTakenFromEmailButKeepsProfileName() {
+        assertThat(LedgerCreatorRatingSource.publicName(5L, null, "ivan.petrov1987", "Ivan.Petrov1987@mail.ru"))
+                .isEqualTo("Креатор #5");
+        assertThat(LedgerCreatorRatingSource.publicName(5L, " ", " ivan.petrov1987 ", "ivan.petrov1987@mail.ru"))
+                .isEqualTo("Креатор #5");
+        assertThat(LedgerCreatorRatingSource.publicName(5L, "Иван Шортс", "ivan.petrov1987", "ivan.petrov1987@mail.ru"))
+                .isEqualTo("Иван Шортс");
+        assertThat(LedgerCreatorRatingSource.publicName(5L, null, "ivan", "ivan.petrov1987@mail.ru"))
+                .isEqualTo("ivan");
+    }
+
+    @Test
+    void creatorWithRoleFromSuperAdminDoesNotLeakEmailIntoRating() {
+        when(getterWalletTransaction.getCreatorEarningTotals()).thenReturn(List.of(new CreatorEarningTotal(
+                9L, "ivan.petrov1987", "ivan.petrov1987@mail.ru", "AAA111", "Кроссовки",
+                100_00L, 1L, Instant.parse("2026-12-01T10:00:00Z"))));
+
+        assertThat(source.load().standings()).extracting(CreatorStanding::name).containsExactly("Креатор #9");
     }
 
     @Test
     void emptyLedgerGivesEmptyRatingWithoutProfileLookup() {
-        when(getterWalletTransaction.getByType(WalletTransactionType.EARNING)).thenReturn(List.of());
+        when(getterWalletTransaction.getCreatorEarningTotals()).thenReturn(List.of());
 
         assertThat(source.load().standings()).isEmpty();
+        verify(getterCreatorProfile, never()).getAllByUserIds(any());
     }
 
-    private static User user(Long id, String name, Role role) {
-        return User.builder().id(id).username("user" + id + "@traffic.ru").name(name).role(role).build();
+    private static User user(Long id) {
+        return User.builder().id(id).build();
     }
 
-    private static Campaign campaign(String publicId, String title) {
-        Campaign campaign = new Campaign();
-        campaign.setPublicId(publicId);
-        campaign.setTitle(title);
-        return campaign;
-    }
-
-    private static WalletTransaction earning(User owner, Campaign campaign, long amount, String at) {
-        return WalletTransaction.builder()
-                .wallet(Wallet.builder().id(owner.getId() * 10).user(owner).build())
-                .type(WalletTransactionType.EARNING)
-                .amountKopecks(amount)
-                .balanceAfterKopecks(amount)
-                .campaign(campaign)
-                .createdAt(Instant.parse(at))
-                .build();
+    private static CreatorEarningTotal total(Long userId, String name, String publicId, String title,
+                                             long earned, long accruals, String lastAt) {
+        return new CreatorEarningTotal(userId, name, "user" + userId + "@traffic.ru", publicId, title,
+                earned, accruals, Instant.parse(lastAt));
     }
 }

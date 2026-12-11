@@ -3,11 +3,7 @@ package ru.trafficmarkering.service.rating.impl;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
-import ru.trafficmarkering.model.Role;
-import ru.trafficmarkering.model.User;
-import ru.trafficmarkering.model.campaign.Campaign;
-import ru.trafficmarkering.model.wallet.WalletTransaction;
-import ru.trafficmarkering.model.wallet.WalletTransactionType;
+import ru.trafficmarkering.repository.CreatorEarningTotal;
 import ru.trafficmarkering.repository.GetterCreatorProfile;
 import ru.trafficmarkering.repository.GetterWalletTransaction;
 import ru.trafficmarkering.service.rating.CreatorRatingSnapshot;
@@ -20,7 +16,6 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
@@ -28,8 +23,9 @@ import java.util.stream.Collectors;
 
 /**
  * Рейтинг из журнала кошельков: заработок креатора — это его проводки EARNING,
- * те же, что он видит у себя в «Финансах». Схему не трогаем и своих запросов не заводим —
- * только существующие {@link GetterWalletTransaction#getByType} и {@link GetterCreatorProfile#getAllByUserIds}.
+ * те же, что он видит у себя в «Финансах». База сама складывает их по креатору и объявлению
+ * ({@link GetterWalletTransaction#getCreatorEarningTotals}), так что в память приходят итоги,
+ * а не весь журнал; имена из профилей — {@link GetterCreatorProfile#getAllByUserIds}.
  */
 @Component
 @RequiredArgsConstructor
@@ -44,6 +40,10 @@ class LedgerCreatorRatingSource implements CreatorRatingSource {
             .comparingLong(Tally::earned).reversed()
             .thenComparing(Tally::userId);
 
+    private static final Comparator<CampaignEarning> CAMPAIGN_ORDER = Comparator
+            .comparingLong(CampaignEarning::earnedKopecks).reversed()
+            .thenComparing(CampaignEarning::lastEarningAt, Comparator.nullsLast(Comparator.reverseOrder()));
+
     private final GetterWalletTransaction getterWalletTransaction;
     private final GetterCreatorProfile getterCreatorProfile;
 
@@ -51,13 +51,9 @@ class LedgerCreatorRatingSource implements CreatorRatingSource {
     @Transactional(readOnly = true)
     public CreatorRatingSnapshot load() {
         Map<Long, Tally> tallies = new HashMap<>();
-        for (WalletTransaction transaction : getterWalletTransaction.getByType(WalletTransactionType.EARNING)) {
-            User owner = transaction.getWallet() != null ? transaction.getWallet().getUser() : null;
-            if (owner == null || owner.getRole() != Role.CREATOR
-                    || !transaction.getStatus().countsTowardBalance() || transaction.amount() <= 0) {
-                continue;
-            }
-            tallies.computeIfAbsent(owner.getId(), id -> new Tally(id, owner.getName())).add(transaction);
+        for (CreatorEarningTotal total : getterWalletTransaction.getCreatorEarningTotals()) {
+            tallies.computeIfAbsent(total.userId(), id -> new Tally(id, total.accountName(), total.login()))
+                    .add(total);
         }
         Instant now = Instant.now();
         if (tallies.isEmpty()) {
@@ -68,7 +64,8 @@ class LedgerCreatorRatingSource implements CreatorRatingSource {
         List<CreatorStanding> standings = new ArrayList<>(ordered.size());
         for (int i = 0; i < ordered.size(); i++) {
             Tally tally = ordered.get(i);
-            String name = publicName(tally.userId(), displayNames.get(tally.userId()), tally.accountName());
+            String name = publicName(tally.userId(), displayNames.get(tally.userId()),
+                    tally.accountName(), tally.login());
             standings.add(new CreatorStanding(i + 1, tally.userId(), name, tally.earned(),
                     tally.campaigns(), tally.lastEarningAt()));
         }
@@ -78,14 +75,30 @@ class LedgerCreatorRatingSource implements CreatorRatingSource {
     /**
      * Имя для рейтинга: из профиля, иначе из учётной записи. Имя с почтой внутри не показываем —
      * некоторые при регистрации пишут адрес вместо имени, а рейтинг видят все вошедшие.
+     * Имя учётной записи, совпадающее с началом почты, тоже прячем: супер-админ, выдавая роль
+     * без имени, ставит именно его (ivan.petrov1987 из ivan.petrov1987@mail.ru).
      */
-    static String publicName(Long userId, String displayName, String accountName) {
-        for (String candidate : new String[]{displayName, accountName}) {
-            if (hasText(candidate) && !EMAIL.matcher(candidate).find()) {
-                return candidate.trim();
-            }
+    static String publicName(Long userId, String displayName, String accountName, String login) {
+        if (isPublishable(displayName)) {
+            return displayName.trim();
+        }
+        if (isPublishable(accountName) && !accountName.trim().equalsIgnoreCase(emailLocalPart(login))) {
+            return accountName.trim();
         }
         return "Креатор #" + userId;
+    }
+
+    private static boolean isPublishable(String name) {
+        return hasText(name) && !EMAIL.matcher(name).find();
+    }
+
+    /** Часть почты до @, если логин — почта; иначе null (у входа через Telegram логин tg:<id>). */
+    private static String emailLocalPart(String login) {
+        if (login == null) {
+            return null;
+        }
+        int at = login.indexOf('@');
+        return at > 0 ? login.substring(0, at).trim() : null;
     }
 
     /** Отображаемое имя из профиля креатора — там, где он его заполнил. */
@@ -100,27 +113,30 @@ class LedgerCreatorRatingSource implements CreatorRatingSource {
         return value != null && !value.isBlank();
     }
 
-    /** Накопитель по одному креатору, пока идём по журналу. */
+    /** Накопитель по одному креатору: его итоги по объявлениям из агрегирующего запроса. */
     private static final class Tally {
 
         private final Long userId;
         private final String accountName;
-        private final Map<String, CampaignTally> byCampaign = new LinkedHashMap<>();
+        private final String login;
+        private final List<CampaignEarning> campaigns = new ArrayList<>();
         private long earned;
         private Instant lastEarningAt;
 
-        private Tally(Long userId, String accountName) {
+        private Tally(Long userId, String accountName, String login) {
             this.userId = userId;
             this.accountName = accountName;
+            this.login = login;
         }
 
-        void add(WalletTransaction transaction) {
-            long amount = transaction.amount();
+        void add(CreatorEarningTotal total) {
+            long amount = total.earnedKopecks() != null ? total.earnedKopecks() : 0L;
             earned += amount;
-            lastEarningAt = latest(lastEarningAt, transaction.getCreatedAt());
-            Campaign campaign = transaction.getCampaign();
-            String key = campaign != null ? campaign.getPublicId() : null;
-            byCampaign.computeIfAbsent(key, k -> new CampaignTally(campaign)).add(amount, transaction.getCreatedAt());
+            lastEarningAt = latest(lastEarningAt, total.lastEarningAt());
+            boolean deleted = total.campaignPublicId() == null;
+            String title = !deleted && hasText(total.campaignTitle()) ? total.campaignTitle() : DELETED_CAMPAIGN_TITLE;
+            int accruals = total.accruals() != null ? Math.toIntExact(total.accruals()) : 0;
+            campaigns.add(new CampaignEarning(total.campaignPublicId(), title, amount, accruals, total.lastEarningAt()));
         }
 
         Long userId() {
@@ -129,6 +145,10 @@ class LedgerCreatorRatingSource implements CreatorRatingSource {
 
         String accountName() {
             return accountName;
+        }
+
+        String login() {
+            return login;
         }
 
         long earned() {
@@ -140,36 +160,7 @@ class LedgerCreatorRatingSource implements CreatorRatingSource {
         }
 
         List<CampaignEarning> campaigns() {
-            return byCampaign.values().stream()
-                    .map(CampaignTally::toEarning)
-                    .sorted(Comparator.comparingLong(CampaignEarning::earnedKopecks).reversed()
-                            .thenComparing(CampaignEarning::lastEarningAt,
-                                    Comparator.nullsLast(Comparator.reverseOrder())))
-                    .toList();
-        }
-    }
-
-    private static final class CampaignTally {
-
-        private final String publicId;
-        private final String title;
-        private long earned;
-        private int accruals;
-        private Instant lastEarningAt;
-
-        private CampaignTally(Campaign campaign) {
-            this.publicId = campaign != null ? campaign.getPublicId() : null;
-            this.title = campaign != null && hasText(campaign.getTitle()) ? campaign.getTitle() : DELETED_CAMPAIGN_TITLE;
-        }
-
-        void add(long amount, Instant at) {
-            earned += amount;
-            accruals++;
-            lastEarningAt = latest(lastEarningAt, at);
-        }
-
-        CampaignEarning toEarning() {
-            return new CampaignEarning(publicId, title, earned, accruals, lastEarningAt);
+            return campaigns.stream().sorted(CAMPAIGN_ORDER).toList();
         }
     }
 
