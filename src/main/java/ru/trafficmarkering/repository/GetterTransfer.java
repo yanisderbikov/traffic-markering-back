@@ -18,4 +18,7 @@ public interface GetterTransfer {
     List<Transfer> getOverdue(WalletTransactionType type, WalletTransactionStatus status, Instant now);
 
     List<Transfer> getWithoutUsdtRate(Collection<WalletTransactionStatus> statuses);
+
+    /** Пополнения и ручные зачисления с этим номером транзакции (без учёта регистра), которые не отклонены и не отменены (просроченное пополнение финансист ещё может подтвердить) */
+    List<Transfer> getCreditedByTxId(String txId);
 }

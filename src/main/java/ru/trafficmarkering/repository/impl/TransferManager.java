@@ -68,6 +68,21 @@ class TransferManager implements GetterTransfer, SaverTransfer {
     }
 
     @Override
+    public List<Transfer> getCreditedByTxId(String txId) {
+        if (txId == null || txId.isBlank()) {
+            return List.of();
+        }
+        try {
+            return transferRepo.findByTxId(txId.trim(),
+                    List.of(WalletTransactionType.TOP_UP, WalletTransactionType.ADMIN_CREDIT),
+                    List.of(WalletTransactionStatus.REJECTED, WalletTransactionStatus.CANCELLED));
+        } catch (Exception e) {
+            log.error(e);
+            throw new RuntimeException("Database exception", e);
+        }
+    }
+
+    @Override
     public Transfer save(Transfer transfer) {
         try {
             return transferRepo.saveAndFlush(transfer);

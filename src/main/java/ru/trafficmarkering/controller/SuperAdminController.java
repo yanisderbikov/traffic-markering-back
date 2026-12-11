@@ -28,7 +28,6 @@ import ru.trafficmarkering.dto.admin.PlatformSeriesDTO;
 import ru.trafficmarkering.dto.campaign.CampaignDTO;
 import ru.trafficmarkering.dto.campaign.CampaignTransferRequestDTO;
 import ru.trafficmarkering.dto.wallet.AdminCreditRequestDTO;
-import ru.trafficmarkering.dto.wallet.AdminCreditStatusDTO;
 import ru.trafficmarkering.dto.wallet.OperationDetailDTO;
 import ru.trafficmarkering.model.Role;
 import ru.trafficmarkering.repository.SeriesStep;
@@ -76,13 +75,7 @@ public class SuperAdminController {
         return ResponseEntity.ok(superAdminService.assignRole(request));
     }
 
-    /** Включено ли ручное зачисление на этом окружении (только Railway development и локально) */
-    @GetMapping("/wallet-credit")
-    public ResponseEntity<AdminCreditStatusDTO> walletCreditStatus() {
-        return ResponseEntity.ok(adminCreditService.status());
-    }
-
-    /** Зачислить деньги на кошелёк пользователя без перевода: проводка ADMIN_CREDIT. 403 — выключено флагом */
+    /** Зачислить на кошелёк пользователя деньги, пришедшие напрямую: проводка ADMIN_CREDIT с номером транзакции, без комиссии */
     @PostMapping("/users/{userId}/wallet-credit")
     public ResponseEntity<OperationDetailDTO> creditWallet(@PathVariable("userId") Long userId,
                                                            @Valid @RequestBody AdminCreditRequestDTO request) {
