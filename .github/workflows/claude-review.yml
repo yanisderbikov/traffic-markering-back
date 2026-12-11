@@ -6,7 +6,9 @@ name: claude-review
 # отметит, что из прошлых замечаний исправлено, и снимет метку, чтобы её можно было повесить снова.
 # На обычные пуши в PR не запускается — экономим токены.
 # Правила проекта — в .github/claude-review.md.
-# Нужно: приложение Claude (github.com/apps/claude) и секрет ANTHROPIC_API_KEY.
+# Claude Code запускается напрямую (claude -p): claude-code-action с нашим ключом падал с billing_error,
+# хотя тот же ключ в claude -p работает. Комментарии публикует github-actions[bot].
+# Нужно: секрет ANTHROPIC_API_KEY или CLAUDE_CODE_OAUTH_TOKEN от подписки (claude setup-token).
 # Модель — переменная репозитория CLAUDE_REVIEW_MODEL, по умолчанию Opus.
 on:
   pull_request:
@@ -29,7 +31,6 @@ jobs:
       contents: read
       pull-requests: write
       issues: write
-      id-token: write
     steps:
       - name: Снять метку, чтобы её можно было повесить снова
         if: github.event.action == 'labeled'
@@ -41,10 +42,16 @@ jobs:
         with:
           fetch-depth: 0
 
-      - uses: anthropics/claude-code-action@v1
-        with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
-          prompt: |
+      - name: Установить Claude Code
+        run: npm install -g @anthropic-ai/claude-code
+
+      - name: Ревью Claude
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          MODEL: ${{ vars.CLAUDE_REVIEW_MODEL || 'claude-opus-5-5' }}
+          PROMPT: |
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.pull_request.number }}
             BASE: ${{ github.event.pull_request.base.ref }} (${{ github.event.pull_request.base.sha }})
@@ -66,15 +73,23 @@ jobs:
                - получи свои прошлые замечания на строках:
                  `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/comments --paginate`
                  и проверь по текущему коду, какие исправлены, а какие нет. Не повторяй их новыми комментариями.
-               `gh api` — только на чтение.
+               `gh api` — на чтение, кроме публикации ревью из шага 4.
             3. Ищи настоящие проблемы: баги, потерю или порчу денег и данных, гонки, дыры в доступах,
                опасные миграции, поломку обратной совместимости API, утечки персональных данных,
                N+1 и тяжёлые запросы. Каждое замечание проверь по коду, прежде чем писать.
                Не пиши о стиле, форматировании и вкусовщине. Нет проблем — так и скажи в сводке.
-            4. Каждое конкретное замечание — комментарием на строке через
-               mcp__github_inline_comment__create_inline_comment с confirmed: true. В комментарии:
+            4. Каждое конкретное замечание — комментарием на строке. В комментарии:
                что не так, при каком сценарии сломается, как исправить (можно блоком ```suggestion```).
                Начинай с метки важности: 🔴 баг, 🟠 риск, 🟡 мелочь.
+               Собери все замечания в файл claude-review.json и опубликуй одним ревью:
+               `gh api repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/reviews --method POST --input claude-review.json`
+               Формат файла:
+               {"commit_id": "${{ github.event.pull_request.head.sha }}", "event": "COMMENT", "body": "",
+                "comments": [{"path": "путь/к/файлу", "line": 42, "side": "RIGHT", "body": "текст"}]}
+               line — номер строки в новой версии файла, и эта строка должна входить в дифф PR
+               (для многострочного замечания добавь start_line). Если GitHub отвечает 422 — убери
+               замечание, на которое он ругается, из файла и перенеси в сводку; повтори публикацию.
+               Замечаний нет — ревью не публикуй.
             5. В конце — одна сводка: запиши её в файл claude-review-summary.md и опубликуй
                `gh pr comment ${{ github.event.pull_request.number }} --edit-last --create-if-none --body-file claude-review-summary.md`
                (так обновляется та же сводка, а не плодятся новые).
@@ -86,8 +101,18 @@ jobs:
                Последняя строка: «Повторить ревью — повесьте на PR метку `claude-review`».
             Пиши по-русски, коротко и по делу. Ничего, кроме комментариев в GitHub, не публикуй;
             код не меняй и не коммить.
-          claude_args: |
-            --model ${{ vars.CLAUDE_REVIEW_MODEL || 'claude-opus-5-5' }}
-            --max-turns 80
-            --permission-mode default
-            --allowedTools "Read,Glob,Grep,Write,mcp__github_inline_comment__create_inline_comment,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh api:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*)"
+        run: |
+          # Пустой секрет не должен перебивать заданный
+          [ -n "$ANTHROPIC_API_KEY" ] || unset ANTHROPIC_API_KEY
+          [ -n "$CLAUDE_CODE_OAUTH_TOKEN" ] || unset CLAUDE_CODE_OAUTH_TOKEN
+          set +e
+          claude -p "$PROMPT" --model "$MODEL" --max-turns 80 --permission-mode default --output-format json \
+            --allowedTools "Read,Glob,Grep,Write,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(gh pr comment:*),Bash(gh api:*),Bash(git diff:*),Bash(git log:*),Bash(git show:*),Bash(git blame:*)" \
+            > "$RUNNER_TEMP/claude.json"
+          code=$?
+          # Репозиторий публичный: в лог — только итог, текст ответа — лишь при ошибке
+          jq '{is_error, subtype, num_turns, total_cost_usd, duration_ms}' "$RUNNER_TEMP/claude.json" || cat "$RUNNER_TEMP/claude.json"
+          if [ $code -ne 0 ] || [ "$(jq -r .is_error "$RUNNER_TEMP/claude.json")" != false ]; then
+            jq -r '.result // empty' "$RUNNER_TEMP/claude.json" | head -c 2000
+            exit 1
+          fi
