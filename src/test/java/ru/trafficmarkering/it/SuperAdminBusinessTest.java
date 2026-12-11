@@ -9,6 +9,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -222,6 +227,39 @@ class SuperAdminBusinessTest extends CustomerMoneySupport {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.message", containsString("уже зачислена вручную")));
         assertThat(balance(other)).isEqualTo(50_000L);
+    }
+
+    @Test
+    void sameTransactionSentInParallelIsCreditedOnce() throws Exception {
+        String boss = superAdmin();
+        String first = customer();
+        String second = customer();
+        String txId = "race-" + UUID.randomUUID();
+        // Двойной клик (тот же кошелёк) и два админа на разные кошельки — все запросы стартуют одновременно
+        List<Long> recipients = List.of(meId(first), meId(first), meId(second), meId(second));
+
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(recipients.size());
+        List<Integer> statuses = new ArrayList<>();
+        try {
+            List<Future<Integer>> requests = new ArrayList<>();
+            for (Long recipient : recipients) {
+                requests.add(pool.submit(() -> {
+                    start.await();
+                    return postAs(boss, Map.of("amountKopecks", 10_000L, "txId", txId),
+                            "/api/superadmin/users/{id}/wallet-credit", recipient).status();
+                }));
+            }
+            start.countDown();
+            for (Future<Integer> request : requests) {
+                statuses.add(request.get(30, TimeUnit.SECONDS));
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(statuses).containsExactlyInAnyOrder(201, 409, 409, 409);
+        assertThat(balance(first) + balance(second)).isEqualTo(10_000L);
     }
 
     @Test
