@@ -1,0 +1,78 @@
+name: claude-release-pr
+
+# Релизный PR dev → main с описанием от Claude.
+# После пуша в dev: если открытого PR ещё нет, а в dev есть новые коммиты — Claude создаёт его
+# (и на открытие PR запускается ревью). Если PR уже открыт — ничего не делает, токены не тратятся.
+# Обновить описание открытого PR — кнопка «Run workflow» у этого workflow во вкладке Actions.
+# PR создаёт приложение Claude, а не GITHUB_TOKEN: иначе на нём не запустились бы тесты и ревью.
+# Нужно то же, что и для claude-review.yml: приложение Claude и секрет ANTHROPIC_API_KEY.
+on:
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+concurrency:
+  group: claude-release-pr
+  cancel-in-progress: true
+
+jobs:
+  release-pr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      id-token: write
+    steps:
+      - name: Нужен ли Claude
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ahead=$(gh api "repos/${{ github.repository }}/compare/main...dev" -q .ahead_by)
+          open=$(gh pr list -R ${{ github.repository }} --base main --head dev --state open --json number -q length)
+          echo "В dev коммитов, которых нет в main: $ahead; открытых PR dev → main: $open"
+          if [ "$ahead" -gt 0 ] && { [ "$open" -eq 0 ] || [ "${{ github.event_name }}" = workflow_dispatch ]; }; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.check.outputs.run == 'true'
+        with:
+          ref: dev
+          fetch-depth: 0
+
+      - uses: anthropics/claude-code-action@v1
+        if: steps.check.outputs.run == 'true'
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: |
+            REPO: ${{ github.repository }}
+
+            Подготовь релизный PR из dev в main.
+            1. `git log --oneline origin/main..origin/dev`. Если коммитов нет — ничего не делай и закончи.
+            2. Найди открытый PR: `gh pr list --base main --head dev --state open --json number,title,body`.
+            3. Разберись, что едет в прод: коммиты, `git diff --stat origin/main...origin/dev`, сам код
+               изменений (тесты можно смотреть бегло). Прочитай .github/claude-review.md — там правила
+               проекта, по ним видно, что опасно при выкатке.
+            4. Напиши описание по-русски для человека, который решает, выкатывать ли:
+               - заголовок: «Релиз в прод: » + 2–4 главных изменения через запятую;
+               - «## Что едет в прод» — по абзацу на изменение: что меняется для пользователя и зачем,
+                 без имён классов, если без них понятно;
+               - «## Перед выкаткой» — чек-лист: новые миграции и что они делают с данными, нужен ли
+                 бэкап, новые и переименованные переменные окружения, порядок выкатки бэка и фронта,
+                 что проверить после;
+               - если PR уже есть и в его описании есть отмеченные пункты чек-листа ([x]) или текст,
+                 явно дописанный человеком, сохрани их.
+               Запиши описание в release-pr-body.md.
+            5. Нет PR — `gh pr create --base main --head dev --title "<заголовок>" --body-file release-pr-body.md`.
+               Есть — `gh pr edit <номер> --title "<заголовок>" --body-file release-pr-body.md`.
+            Код не меняй, ничего не коммить и не мержи.
+          claude_args: |
+            --model ${{ vars.CLAUDE_REVIEW_MODEL || 'claude-opus-5-5' }}
+            --max-turns 60
+            --permission-mode default
+            --allowedTools "Read,Glob,Grep,Write,Bash(gh pr list:*),Bash(gh pr view:*),Bash(gh pr create:*),Bash(gh pr edit:*),Bash(git log:*),Bash(git diff:*),Bash(git show:*)"
