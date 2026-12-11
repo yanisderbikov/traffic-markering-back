@@ -1,7 +1,7 @@
 package ru.trafficmarkering.service.wallet.impl;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -30,10 +30,12 @@ import java.util.List;
  * Супер-админ зачисляет на кошелёк деньги, которые пришли напрямую, мимо заявки на пополнение.
  * Это проводка ADMIN_CREDIT с переводом (Transfer): номер транзакции обязателен, скриншоты — по желанию,
  * комиссия 0. Один и тот же номер транзакции второй раз не зачислить — ни вручную, ни поверх пополнения.
+ * <p>
+ * Выключатель {@code wallet.admin-credit-enabled} (по умолчанию выключено) и потолок суммы за раз
+ * {@code wallet.admin-credit-max-usd}: зачисление можно быстро выключить переменной окружения без релиза.
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 class AdminCreditServiceImpl implements AdminCreditService {
 
     static final String DEFAULT_COMMENT = "Зачислено администратором";
@@ -44,11 +46,36 @@ class AdminCreditServiceImpl implements AdminCreditService {
     private final CurrentUserService currentUserService;
     private final GetterTransfer getterTransfer;
     private final SaverTransfer saverTransfer;
+    private final boolean enabled;
+    private final long maxKopecks;
+
+    AdminCreditServiceImpl(WalletLedger ledger,
+                           OperationReader operationReader,
+                           UserRepository userRepository,
+                           CurrentUserService currentUserService,
+                           GetterTransfer getterTransfer,
+                           SaverTransfer saverTransfer,
+                           @Value("${wallet.admin-credit-enabled}") boolean enabled,
+                           @Value("${wallet.admin-credit-max-usd}") long maxUsd) {
+        this.ledger = ledger;
+        this.operationReader = operationReader;
+        this.userRepository = userRepository;
+        this.currentUserService = currentUserService;
+        this.getterTransfer = getterTransfer;
+        this.saverTransfer = saverTransfer;
+        this.enabled = enabled;
+        this.maxKopecks = Math.multiplyExact(maxUsd, 100L);
+    }
 
     @Override
     @Transactional
     public OperationDetailDTO credit(Long userId, AdminCreditRequestDTO request) {
         User admin = currentUserService.require(Role.SUPER_ADMIN);
+        if (!enabled) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                    "Ручное зачисление выключено на этом окружении (WALLET_ADMIN_CREDIT_ENABLED)");
+        }
+        requireWithinLimit(request.getAmountKopecks());
         String txId = requireTxId(request.getTxId());
         List<String> proofKeys = proofKeys(request.getProofKeys());
         User recipient = requireWalletOwner(userId);
@@ -68,6 +95,13 @@ class AdminCreditServiceImpl implements AdminCreditService {
         log.info("Супер-админ {} зачислил {} центов на кошелёк пользователя {} по транзакции {} (операция {})",
                 admin.getUsername(), request.getAmountKopecks(), recipient.getId(), txId, transaction.getPublicId());
         return operationReader.detail(transaction, transfer);
+    }
+
+    private void requireWithinLimit(Long amountKopecks) {
+        if (amountKopecks != null && amountKopecks > maxKopecks) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Не больше " + maxKopecks / 100 + " $ за одно зачисление");
+        }
     }
 
     private static String requireTxId(String value) {
