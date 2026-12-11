@@ -90,8 +90,9 @@ class AdminCreditServiceImpl implements AdminCreditService {
         return proofKeys;
     }
 
+    /** Под блокировкой номера транзакции: параллельный повтор того же запроса дождётся этого и получит 409 */
     private void requireNotCreditedYet(String txId) {
-        getterTransfer.getCreditedByTxId(txId).stream().findFirst().ifPresent(existing -> {
+        getterTransfer.getCreditedByTxIdForUpdate(txId).stream().findFirst().ifPresent(existing -> {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Транзакция " + txId + " уже зачислена: операция " + existing.getTransaction().getPublicId());
         });

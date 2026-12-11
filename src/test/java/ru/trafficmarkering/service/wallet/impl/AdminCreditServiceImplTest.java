@@ -3,6 +3,7 @@ package ru.trafficmarkering.service.wallet.impl;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.springframework.web.server.ResponseStatusException;
 import ru.trafficmarkering.dto.wallet.AdminCreditRequestDTO;
 import ru.trafficmarkering.dto.wallet.OperationDetailDTO;
@@ -30,6 +31,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -62,7 +64,7 @@ class AdminCreditServiceImplTest {
         when(saverWallet.save(any(Wallet.class))).thenAnswer(inv -> inv.getArgument(0));
         when(saverWalletTransaction.save(any(WalletTransaction.class))).thenAnswer(inv -> inv.getArgument(0));
         when(saverTransfer.save(any(Transfer.class))).thenAnswer(inv -> inv.getArgument(0));
-        when(getterTransfer.getCreditedByTxId(anyString())).thenReturn(List.of());
+        when(getterTransfer.getCreditedByTxIdForUpdate(anyString())).thenReturn(List.of());
         when(getterWallet.getByUserIdForUpdate(2L)).thenReturn(Optional.of(wallet));
         when(userRepository.findById(2L)).thenReturn(Optional.of(creator));
         when(userRepository.findById(3L)).thenReturn(Optional.of(finance));
@@ -103,6 +105,17 @@ class AdminCreditServiceImplTest {
     }
 
     @Test
+    void checksRepeatUnderTransactionLockBeforeTouchingWallet() {
+        service.credit(2L, request(100L, "  tx-7  ", null, null));
+
+        // Номер транзакции блокируется и проверяется раньше, чем блокируется кошелёк и пишется проводка
+        InOrder order = inOrder(getterTransfer, getterWallet, saverWalletTransaction);
+        order.verify(getterTransfer).getCreditedByTxIdForUpdate("tx-7");
+        order.verify(getterWallet).getByUserIdForUpdate(2L);
+        order.verify(saverWalletTransaction).save(any(WalletTransaction.class));
+    }
+
+    @Test
     void refusesWithoutTransactionId() {
         assertThatThrownBy(() -> service.credit(2L, request(100L, "   ", null, null)))
                 .isInstanceOf(ResponseStatusException.class)
@@ -114,7 +127,7 @@ class AdminCreditServiceImplTest {
     @Test
     void refusesTransactionCreditedBefore() {
         WalletTransaction earlier = WalletTransaction.builder().publicId("OP-1").type(WalletTransactionType.TOP_UP).build();
-        when(getterTransfer.getCreditedByTxId("tx-1"))
+        when(getterTransfer.getCreditedByTxIdForUpdate("tx-1"))
                 .thenReturn(List.of(Transfer.builder().transaction(earlier).txId("TX-1").build()));
 
         assertThatThrownBy(() -> service.credit(2L, request(100L, "tx-1", null, null)))

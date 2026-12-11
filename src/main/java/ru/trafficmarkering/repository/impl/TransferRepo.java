@@ -36,4 +36,11 @@ interface TransferRepo extends JpaRepository<Transfer, Long> {
     List<Transfer> findByTxId(@Param("txId") String txId,
                               @Param("types") Collection<WalletTransactionType> types,
                               @Param("closed") Collection<WalletTransactionStatus> closed);
+
+    /**
+     * Advisory-блокировка на номер транзакции (без учёта регистра) до конца текущей транзакции БД.
+     * pg_advisory_xact_lock возвращает void, поэтому выбираем единицу из вызова: так результат читается как число.
+     */
+    @Query(value = "select 1 from pg_advisory_xact_lock(hashtext(lower(:txId)))", nativeQuery = true)
+    Integer lockTxId(@Param("txId") String txId);
 }

@@ -275,9 +275,12 @@ class TransferServiceImpl implements TransferService {
         return saverTransfer.save(transfer);
     }
 
-    /** Этот же перевод супер-админ уже зачислил вручную — второе зачисление удвоило бы деньги */
+    /**
+     * Этот же перевод супер-админ уже зачислил вручную — второе зачисление удвоило бы деньги.
+     * Под блокировкой номера транзакции: ручное зачисление, которое идёт в этот же момент, успеет закоммититься и будет видно.
+     */
     private void requireNotCreditedManually(Transfer transfer) {
-        getterTransfer.getCreditedByTxId(transfer.getTxId()).stream()
+        getterTransfer.getCreditedByTxIdForUpdate(transfer.getTxId()).stream()
                 .filter(other -> other.getTransaction().getType() == WalletTransactionType.ADMIN_CREDIT)
                 .findFirst()
                 .ifPresent(other -> {
@@ -287,7 +290,7 @@ class TransferServiceImpl implements TransferService {
                 });
     }
 
-        private WalletTransaction requireExternal(String publicId) {
+    private WalletTransaction requireExternal(String publicId) {
         return requireExternal(publicId, transaction -> true);
     }
 
