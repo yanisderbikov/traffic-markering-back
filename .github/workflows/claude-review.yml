@@ -6,7 +6,8 @@ name: claude-review
 # отметит, что из прошлых замечаний исправлено, и снимет метку, чтобы её можно было повесить снова.
 # На обычные пуши в PR не запускается — экономим токены.
 # Правила проекта — в .github/claude-review.md.
-# Нужно: приложение Claude (github.com/apps/claude) и секрет ANTHROPIC_API_KEY.
+# Нужно: приложение Claude (github.com/apps/claude) и секрет ANTHROPIC_API_KEY с кредитами на счету
+# или CLAUDE_CODE_OAUTH_TOKEN от подписки (claude setup-token) — задать один из двух.
 # Модель — переменная репозитория CLAUDE_REVIEW_MODEL, по умолчанию Opus.
 on:
   pull_request:
@@ -44,6 +45,7 @@ jobs:
       - uses: anthropics/claude-code-action@v1
         with:
           anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt: |
             REPO: ${{ github.repository }}
             PR NUMBER: ${{ github.event.pull_request.number }}
