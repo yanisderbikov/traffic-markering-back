@@ -9,6 +9,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.containsString;
@@ -31,18 +36,20 @@ class SuperAdminBusinessTest extends CustomerMoneySupport {
                 .andExpect(status().isCreated())
                 .json().at("/transaction/publicId").asText();
         postAs(finance, null, "/api/finance/top-ups/{id}/confirm", topUp).andExpect(status().isOk());
+        // Ручное зачисление с номером транзакции — тоже пришедшие деньги, но без комиссии
+        credit(meId(customer), 50_000L);
 
         JsonNode after = getAs(boss, "/api/superadmin/dashboard?days=7").andExpect(status().isOk()).json();
         assertThat(after.get("periodDays").asInt()).isEqualTo(7);
         assertThat(after.get("commissionPercent").decimalValue()).isEqualByComparingTo("10");
         assertThat(after.at("/topUpsKopecks/total").asLong() - before.at("/topUpsKopecks/total").asLong())
-                .isEqualTo(200_000L);
+                .isEqualTo(250_000L);
         assertThat(after.at("/topUpsKopecks/period").asLong() - before.at("/topUpsKopecks/period").asLong())
-                .isEqualTo(200_000L);
+                .isEqualTo(250_000L);
         assertThat(after.at("/commissionKopecks/period").asLong() - before.at("/commissionKopecks/period").asLong())
                 .isEqualTo(20_000L);
         assertThat(after.at("/customers/period").asLong() - before.at("/customers/period").asLong()).isEqualTo(1L);
-        assertThat(seriesSum(boss, "topUpsKopecks") - seriesBefore).isEqualTo(200_000L);
+        assertThat(seriesSum(boss, "topUpsKopecks") - seriesBefore).isEqualTo(250_000L);
 
         // По умолчанию — 30 дней
         getAs(boss, "/api/superadmin/dashboard").andExpect(status().isOk()).andExpect(jsonPath("$.periodDays").value(30));
@@ -119,45 +126,140 @@ class SuperAdminBusinessTest extends CustomerMoneySupport {
     }
 
     @Test
-    void manualCreditGoesToCustomersAndCreatorsOnly() {
+    void manualCreditNeedsTransactionAndGoesToCustomersAndCreatorsOnly() {
         String boss = superAdmin();
-        getAs(boss, "/api/superadmin/wallet-credit").andExpect(status().isOk()).andExpect(jsonPath("$.enabled").value(true));
-
         String customer = customer();
         long customerId = meId(customer);
-        JsonNode credited = postAs(boss, Map.of("amountKopecks", 12_345L, "comment", "  бонус за тест  "),
-                "/api/superadmin/users/{id}/wallet-credit", customerId)
+        String txId = "manual-" + UUID.randomUUID();
+
+        Map<String, Object> body = new HashMap<>();
+        body.put("amountKopecks", 12_345L);
+        body.put("txId", "  " + txId + "  ");
+        body.put("proofKeys", List.of(PROOF_KEY));
+        body.put("comment", "  оплата по счёту  ");
+        JsonNode credited = postAs(boss, body, "/api/superadmin/users/{id}/wallet-credit", customerId)
                 .andExpect(status().isCreated())
                 .json();
         assertThat(credited.at("/transaction/type").asText()).isEqualTo("ADMIN_CREDIT");
         assertThat(credited.at("/transaction/status").asText()).isEqualTo("DONE");
-        assertThat(credited.at("/transaction/comment").asText()).isEqualTo("бонус за тест");
+        assertThat(credited.at("/transaction/comment").asText()).isEqualTo("оплата по счёту");
         assertThat(credited.at("/transaction/source/kind").asText()).isEqualTo("ADMIN");
         assertThat(credited.at("/transaction/destination/kind").asText()).isEqualTo("CUSTOMER_WALLET");
-        assertThat(credited.at("/transfer").isNull()).isTrue();
+        // Перевод сохранён рядом с проводкой: номер транзакции, скриншот, без комиссии
+        assertThat(credited.at("/transfer/txId").asText()).isEqualTo(txId);
+        assertThat(credited.at("/transfer/commissionKopecks").asLong()).isZero();
+        assertThat(credited.at("/transfer/transferKopecks").asLong()).isEqualTo(12_345L);
+        assertThat(credited.at("/transfer/proofs/0/key").asText()).isEqualTo(PROOF_KEY);
+        assertThat(credited.at("/transfer/confirmedAt").asText()).isNotEmpty();
         assertThat(balance(customer)).isEqualTo(12_345L);
-        postAs(boss, Map.of("amountKopecks", 1L), "/api/superadmin/users/{id}/wallet-credit", customerId)
+
+        // Скриншоты необязательны, пустой комментарий — по умолчанию
+        postAs(boss, Map.of("amountKopecks", 1L, "txId", "manual-" + UUID.randomUUID()),
+                "/api/superadmin/users/{id}/wallet-credit", customerId)
                 .andExpect(status().isCreated())
                 .andExpect(jsonPath("$.transaction.comment").value("Зачислено администратором"));
         assertThat(balance(customer)).isEqualTo(12_346L);
 
-        postAs(boss, Map.of("amountKopecks", 0), "/api/superadmin/users/{id}/wallet-credit", customerId)
+        // Тот же перевод второй раз не зачислить, даже другому пользователю и в другом регистре
+        postAs(boss, Map.of("amountKopecks", 100L, "txId", txId.toUpperCase()),
+                "/api/superadmin/users/{id}/wallet-credit", meId(customer()))
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message", containsString("уже зачислена")));
+        // Без номера транзакции и с чужим ключом файла — нельзя
+        postAs(boss, Map.of("amountKopecks", 100L), "/api/superadmin/users/{id}/wallet-credit", customerId)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.message").value("Укажите номер транзакции перевода"));
+        postAs(boss, Map.of("amountKopecks", 100L, "txId", "manual-" + UUID.randomUUID(),
+                        "proofKeys", List.of("campaign-photos/x.png")),
+                "/api/superadmin/users/{id}/wallet-credit", customerId)
+                .andExpect(status().isBadRequest());
+        postAs(boss, Map.of("amountKopecks", 0, "txId", "manual-" + UUID.randomUUID()),
+                "/api/superadmin/users/{id}/wallet-credit", customerId)
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message").value("Сумма должна быть больше нуля"));
         String financeEmail = uniqueEmail("no-wallet");
         jdbc.update("insert into users (username, name, role, created_at) values (?, 'Финансист', 'FINANCE_MANAGER', now())",
                 financeEmail);
         Long financeId = jdbc.queryForObject("select id from users where username = ?", Long.class, financeEmail);
-        postAs(boss, Map.of("amountKopecks", 100L), "/api/superadmin/users/{id}/wallet-credit", financeId)
+        postAs(boss, Map.of("amountKopecks", 100L, "txId", "manual-" + UUID.randomUUID()),
+                "/api/superadmin/users/{id}/wallet-credit", financeId)
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.message", containsString("Кошелёк есть только у заказчиков и креаторов")));
-        postAs(boss, Map.of("amountKopecks", 100L), "/api/superadmin/users/{id}/wallet-credit", Long.MAX_VALUE)
+        postAs(boss, Map.of("amountKopecks", 100L, "txId", "manual-" + UUID.randomUUID()),
+                "/api/superadmin/users/{id}/wallet-credit", Long.MAX_VALUE)
                 .andExpect(status().isNotFound());
 
         // Не супер-админу ручное зачисление закрыто
-        postAs(staff(Role.ADMIN), Map.of("amountKopecks", 100L), "/api/superadmin/users/{id}/wallet-credit", customerId)
+        postAs(staff(Role.ADMIN), Map.of("amountKopecks", 100L, "txId", "manual-" + UUID.randomUUID()),
+                "/api/superadmin/users/{id}/wallet-credit", customerId)
                 .andExpect(status().isForbidden());
         assertThat(balance(customer)).isEqualTo(12_346L);
+    }
+
+    @Test
+    void topUpWithManuallyCreditedTransactionIsNotConfirmedTwice() {
+        String customer = customer();
+        String finance = staff(Role.FINANCE_MANAGER);
+        String txId = "both-" + UUID.randomUUID();
+        String topUp = postAs(customer, Map.of("amountKopecks", 50_000L), "/api/wallet/top-ups")
+                .andExpect(status().isCreated())
+                .json().at("/transaction/publicId").asText();
+        postAs(customer, Map.of("txId", txId, "proofKeys", List.of(PROOF_KEY)), "/api/wallet/top-ups/{id}/paid", topUp)
+                .andExpect(status().isOk());
+
+        // Супер-админ не зачислит перевод, по которому уже есть заявка на пополнение
+        postAs(superAdmin(), Map.of("amountKopecks", 50_000L, "txId", txId),
+                "/api/superadmin/users/{id}/wallet-credit", meId(customer))
+                .andExpect(status().isConflict());
+
+        // И наоборот: перевод, уже зачисленный вручную, финансист по заявке не подтвердит
+        String other = customer();
+        String otherTxId = "both-" + UUID.randomUUID();
+        postAs(superAdmin(), Map.of("amountKopecks", 50_000L, "txId", otherTxId),
+                "/api/superadmin/users/{id}/wallet-credit", meId(other))
+                .andExpect(status().isCreated());
+        String otherTopUp = postAs(other, Map.of("amountKopecks", 50_000L), "/api/wallet/top-ups")
+                .andExpect(status().isCreated())
+                .json().at("/transaction/publicId").asText();
+        postAs(other, Map.of("txId", otherTxId, "proofKeys", List.of(PROOF_KEY)), "/api/wallet/top-ups/{id}/paid", otherTopUp)
+                .andExpect(status().isOk());
+        postAs(finance, null, "/api/finance/top-ups/{id}/confirm", otherTopUp)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message", containsString("уже зачислена вручную")));
+        assertThat(balance(other)).isEqualTo(50_000L);
+    }
+
+    @Test
+    void sameTransactionSentInParallelIsCreditedOnce() throws Exception {
+        String boss = superAdmin();
+        String first = customer();
+        String second = customer();
+        String txId = "race-" + UUID.randomUUID();
+        // Двойной клик (тот же кошелёк) и два админа на разные кошельки — все запросы стартуют одновременно
+        List<Long> recipients = List.of(meId(first), meId(first), meId(second), meId(second));
+
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(recipients.size());
+        List<Integer> statuses = new ArrayList<>();
+        try {
+            List<Future<Integer>> requests = new ArrayList<>();
+            for (Long recipient : recipients) {
+                requests.add(pool.submit(() -> {
+                    start.await();
+                    return postAs(boss, Map.of("amountKopecks", 10_000L, "txId", txId),
+                            "/api/superadmin/users/{id}/wallet-credit", recipient).status();
+                }));
+            }
+            start.countDown();
+            for (Future<Integer> request : requests) {
+                statuses.add(request.get(30, TimeUnit.SECONDS));
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        assertThat(statuses).containsExactlyInAnyOrder(201, 409, 409, 409);
+        assertThat(balance(first) + balance(second)).isEqualTo(10_000L);
     }
 
     @Test

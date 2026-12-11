@@ -1,13 +1,14 @@
 package ru.trafficmarkering.service.wallet;
 
 import ru.trafficmarkering.dto.wallet.AdminCreditRequestDTO;
-import ru.trafficmarkering.dto.wallet.AdminCreditStatusDTO;
 import ru.trafficmarkering.dto.wallet.OperationDetailDTO;
 
-/** Ручное зачисление на кошелёк супер-админом: для тестов на dev, в проде выключено флагом. */
+/**
+ * Ручное зачисление на кошелёк супер-админом: деньги пришли настоящие, но мимо заявки на пополнение
+ * (перевод напрямую, по договорённости). К зачислению прикладывается номер транзакции и, по желанию, скриншоты;
+ * комиссия не берётся.
+ */
 public interface AdminCreditService {
-
-    AdminCreditStatusDTO status();
 
     OperationDetailDTO credit(Long userId, AdminCreditRequestDTO request);
 }

@@ -6,6 +6,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -30,9 +31,10 @@ abstract class CustomerMoneySupport extends BusinessTest {
         return getAs(token, "/api/auth/me").andExpect(status().isOk()).json().get("id").asLong();
     }
 
-    /** Супер-админ зачисляет деньги на кошелёк без перевода (ADMIN_CREDIT): локально это включено */
+    /** Супер-админ зачисляет пришедшие напрямую деньги (ADMIN_CREDIT) по уникальному номеру транзакции */
     JsonNode credit(long userId, long amountKopecks) {
-        return postAs(superAdmin(), Map.of("amountKopecks", amountKopecks), "/api/superadmin/users/{id}/wallet-credit", userId)
+        return postAs(superAdmin(), Map.of("amountKopecks", amountKopecks, "txId", "it-credit-" + UUID.randomUUID()),
+                "/api/superadmin/users/{id}/wallet-credit", userId)
                 .andExpect(status().isCreated())
                 .json();
     }
