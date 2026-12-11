@@ -1,23 +1,34 @@
 name: debug-anthropic-key
-# Временная проверка: запускает Claude Code с ключом из секрета и печатает только текст результата
+# Временная проверка: тот же action с полным выводом, тривиальный запрос
 on:
   push:
     branches: [debug/anthropic-key]
 permissions:
   contents: read
+  pull-requests: read
 jobs:
   check:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant:
+          - name: our-args
+            args: |
+              --model claude-opus-5-5
+              --max-turns 80
+              --permission-mode default
+              --allowedTools "Read,Glob,Grep,Write,Bash(git log:*)"
+          - name: model-only
+            args: |
+              --model claude-opus-5-5
+    name: ${{ matrix.variant.name }}
     steps:
-      - env:
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-        run: |
-          echo "Тип ключа: $(echo "$ANTHROPIC_API_KEY" | cut -d- -f1-3)"
-          curl -fsSL https://claude.ai/install.sh | bash -s 2.1.337 >/dev/null 2>&1
-          export PATH="$HOME/.local/bin:$PATH"
-          claude --version
-          for model in claude-opus-5-5 claude-sonnet-5-5; do
-            echo "== $model"
-            claude -p "Ответь одним словом: ок" --model "$model" --max-turns 1 --output-format json 2>&1 \
-              | jq -c '{is_error, subtype, result, api_error_status}' 2>/dev/null || echo "не JSON"
-          done
+      - uses: actions/checkout@v4
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          github_token: ${{ github.token }}
+          show_full_output: true
+          prompt: "Ответь одним словом: ок"
+          claude_args: ${{ matrix.variant.args }}
