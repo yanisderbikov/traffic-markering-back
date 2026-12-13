@@ -222,6 +222,12 @@ class EarningsServiceImpl implements EarningsService {
                     continue;
                 }
                 Campaign campaign = application.getCampaign();
+                // The moderation clock is independent from submission and the existing fraud / placement checks.
+                if (holdDays > 0 && (application.getModeratedAt() == null
+                        || application.getModeratedAt().isAfter(matureBefore))) {
+                    held++;
+                    continue;
+                }
                 long amount = Math.min(delta, maturedUncredited(application, campaign, trust, matureBefore));
                 if (amount <= 0) {
                     held++;

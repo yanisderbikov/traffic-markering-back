@@ -134,6 +134,7 @@ class ApplicationServiceImpl implements ApplicationService {
         }
         if (rawVideoUrl != null) {
             submitVideo(application, campaign, creator, rawVideoUrl, request.getContentTopic());
+            GeographyRecording.attach(application, request.getGeographyProofKey());
         }
 
         Application saved = saverApplication.save(application);
@@ -163,6 +164,7 @@ class ApplicationServiceImpl implements ApplicationService {
         requireNotBlocked(creator);
 
         submitVideo(application, campaign, creator, request.getVideoUrl().trim(), request.getContentTopic());
+        GeographyRecording.attach(application, request.getGeographyProofKey());
         String comment = trimToNull(request.getComment());
         if (comment != null) {
             application.setComment(comment);
@@ -269,7 +271,8 @@ class ApplicationServiceImpl implements ApplicationService {
         if (status == ApplicationStatus.REJECTED && reason == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Укажите причину отказа: её увидит креатор");
         }
-        if (application.getStatus() == ApplicationStatus.PENDING || status == ApplicationStatus.REJECTED) {
+        if (application.getStatus() == ApplicationStatus.PENDING || status == ApplicationStatus.REJECTED
+                || application.getStatus() == ApplicationStatus.REJECTED) {
             application.setModeratedAt(Instant.now());
             application.setModeratedBy(moderator);
             if (moderator != null) {
@@ -383,6 +386,14 @@ class ApplicationServiceImpl implements ApplicationService {
      */
     private void captureViews(Application application) {
         viewsSyncService.captureNow(application.getId());
+        Application recorded = requireApplication(application.getId());
+        Instant submitted = Instant.now();
+        if (recorded.getVideoPublishedAt() != null
+                && recorded.getVideoPublishedAt().isBefore(submitted.minus(java.time.Duration.ofDays(7)))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Подать ролик можно в течение 7 дней после публикации");
+        }
+        recorded.setSubmittedAt(submitted);
+        saverApplication.save(recorded);
     }
 
     private void requireAcceptingApplications(Campaign campaign) {

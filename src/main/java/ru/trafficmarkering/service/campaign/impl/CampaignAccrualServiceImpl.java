@@ -49,6 +49,7 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
         // Порядок важен: бюджет достаётся тем, кто откликнулся раньше
         for (Application application : applications) {
             long accrued = 0L;
+            long eligible = 0L;
             if (application.submittedBySnapshot()) {
                 // «Ссылка и промокод»: просмотры и ставки зафиксированы при подаче, надбавки без отказа занимают бюджет
                 if (application.isAccruable() && campaign.paysViews(application.billingViewsValue())) {
@@ -56,6 +57,7 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
                             application.reservedRate(),
                             campaign.getMaxRewardPerVideoKopecks());
                     accrued = Math.min(reward, Math.max(0L, budget - spent));
+                    eligible = campaign.capPaidViews(application.billingViewsValue());
                     spent += accrued;
                 }
             } else {
@@ -65,12 +67,18 @@ class CampaignAccrualServiceImpl implements CampaignAccrualService {
                 if (application.isAccruable() && campaign.paysViews(views)) {
                     accrued = PayoutCalculator.accrual(campaign.capPaidViews(views), application.rateFor(campaign),
                             budget - spent);
+                    eligible = campaign.capPaidViews(views);
                     spent += accrued;
                 }
             }
             // Неодобренным (PENDING, REJECTED) начисление обнуляем: отклик мог быть одобрен,
             // а потом отклонён — старая сумма не должна висеть на нём и в бюджете
-            if (!Objects.equals(application.getAccruedKopecks(), accrued)) {
+            if (accrued <= 0L) {
+                eligible = 0L;
+            }
+            if (!Objects.equals(application.getAccruedKopecks(), accrued)
+                    || !Objects.equals(application.getLeaderEligible(), eligible)) {
+                application.setLeaderEligible(eligible);
                 application.setAccruedKopecks(accrued);
                 saverApplication.save(application);
             }
