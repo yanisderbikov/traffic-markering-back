@@ -30,8 +30,6 @@ public class ApplicationCreateRequestDTO {
     @Schema(description = "Комментарий заказчику: что сняли и почему так")
     private String comment;
 
-    private String geographyProofKey;
-
     @Schema(description = "Объявление «ссылка и промокод»: беру надбавку за рекламную ссылку в профиле")
     private Boolean withLink;
 

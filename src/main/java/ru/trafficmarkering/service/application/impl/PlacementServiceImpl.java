@@ -177,7 +177,6 @@ class PlacementServiceImpl implements PlacementService {
 
         application.setBillingSnapshot(snapshot);
         application.setBillingViews(billableViews(application, campaign, snapshot));
-        GeographyRecording.attach(application, request.getGeographyProofKey());
         application.setSubmittedAt(now);
         application.setPlacementRetainUntil(now.plus(Duration.ofDays(campaign.retentionDays())));
         String comment = Placements.trimToNull(request.getComment());

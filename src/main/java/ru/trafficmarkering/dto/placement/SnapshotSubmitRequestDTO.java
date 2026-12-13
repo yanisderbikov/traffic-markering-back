@@ -40,6 +40,4 @@ public class SnapshotSubmitRequestDTO {
 
     @Schema(description = "Комментарий заказчику")
     private String comment;
-
-    private String geographyProofKey;
 }

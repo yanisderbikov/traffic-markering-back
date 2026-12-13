@@ -134,7 +134,6 @@ class ApplicationServiceImpl implements ApplicationService {
         }
         if (rawVideoUrl != null) {
             submitVideo(application, campaign, creator, rawVideoUrl, request.getContentTopic());
-            GeographyRecording.attach(application, request.getGeographyProofKey());
         }
 
         Application saved = saverApplication.save(application);
@@ -164,7 +163,6 @@ class ApplicationServiceImpl implements ApplicationService {
         requireNotBlocked(creator);
 
         submitVideo(application, campaign, creator, request.getVideoUrl().trim(), request.getContentTopic());
-        GeographyRecording.attach(application, request.getGeographyProofKey());
         String comment = trimToNull(request.getComment());
         if (comment != null) {
             application.setComment(comment);

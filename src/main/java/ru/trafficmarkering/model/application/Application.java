@@ -184,12 +184,6 @@ public class Application {
     @Column(name = "submitted_at")
     private Instant submittedAt;
 
-    @Column(name = "geography_proof_key", length = 1024)
-    private String geographyProofKey;
-
-    @Column(name = "leader_eligible")
-    private Long leaderEligible;
-
     /** До какого момента креатор держит ссылку и закреп; после него подтверждённые надбавки засчитываются */
     @Column(name = "placement_retain_until")
     private Instant placementRetainUntil;
