@@ -22,11 +22,13 @@ import ru.trafficmarkering.model.application.Platform;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.moderation.ModerationAssignment;
 import ru.trafficmarkering.model.moderation.ModerationAssignment.Status;
+import ru.trafficmarkering.model.moderation.ModerationTrial;
 import ru.trafficmarkering.model.moderation.Moderator;
 import ru.trafficmarkering.repository.GetterApplication;
 import ru.trafficmarkering.repository.ModerationAssignmentRepository;
 import ru.trafficmarkering.repository.ModeratorRepository;
 import ru.trafficmarkering.service.application.ApplicationService;
+import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.storage.FileStorage;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient;
 import ru.trafficmarkering.service.studio.telegram.TelegramClient.TelegramException;
@@ -89,7 +91,7 @@ class ModerationQueueTest {
         // фоновый kick() ничего не раздаёт, пока тест сам не включит бота
         when(telegram.enabled()).thenReturn(false);
         queue = new ModerationQueue(properties, telegram, fetcher, moderators, assignments, applications,
-                applicationService, fileStorage, new DirectTx());
+                applicationService, mock(CampaignAccrualService.class), fileStorage, new DirectTx());
     }
 
     @AfterEach
@@ -128,7 +130,7 @@ class ModerationQueueTest {
     }
 
     private ModerationQueue.Claim claim(String fileId) {
-        ModerationCard.Data card = ModerationCard.Data.of(application(UUID.randomUUID(), ApplicationStatus.PENDING));
+        ModerationCard.Data card = ModerationCard.Data.of(application(UUID.randomUUID(), ApplicationStatus.PENDING), 0, null);
         return new ModerationQueue.Claim(11L, CHAT, ZoneOffset.UTC, card, Platform.TIKTOK,
                 "https://www.tiktok.com/@anya/video/1", fileId, null, null);
     }
@@ -554,7 +556,7 @@ class ModerationQueueTest {
     private ModerationQueue.Claim claimWithStats(String statsFileId) {
         Application application = application(UUID.randomUUID(), ApplicationStatus.PENDING);
         application.setStatsRecordingKey("stats-recordings/s.mp4");
-        return new ModerationQueue.Claim(11L, CHAT, ZoneOffset.UTC, ModerationCard.Data.of(application),
+        return new ModerationQueue.Claim(11L, CHAT, ZoneOffset.UTC, ModerationCard.Data.of(application, 0, null),
                 Platform.TIKTOK, "https://www.tiktok.com/@anya/video/1", "FILE-1",
                 "https://storage.example/stats.mp4?sig=1", statsFileId);
     }
@@ -793,6 +795,38 @@ class ModerationQueueTest {
     }
 
     // ───────── решения менеджера ─────────
+
+    @Test
+    void cancellationDuringDownloadSkipsTelegramAndCleansUp() {
+        ModerationAssignment active = assignment(moderator(), null);
+        active.setTrial(new ModerationTrial(null, "Без оффера", null, null,
+                "https://youtu.be/abcd1234", Platform.YOUTUBE_SHORTS, null, 1000L, 100L, 100L));
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        var file = Path.of("cancelled.mp4");
+        when(fetcher.fetch(any(), anyString())).thenAnswer(ignore -> {
+            active.close(Status.CANCELLED, Instant.now());
+            return Optional.of(file);
+        });
+        queue.send(new ModerationQueue.Claim(11L, CHAT, ZoneOffset.UTC, ModerationCard.Data.trial(active, null),
+                active.getTrial().platform(), active.getTrial().videoUrl(), null, null, null));
+
+        verify(fetcher).cleanup(file);
+        verifyNoInteractions(client, applicationService);
+        assertThat(active.getStatus()).isEqualTo(Status.CANCELLED);
+    }
+
+    @Test
+    void expiredDraftCannotBeAppliedBeforeDispatcherRuns() {
+        var active = assignment(moderator(), UUID.randomUUID());
+        active.setReductionReplyId(52L);
+        active.setPayoutReductionPercent(20);
+        active.setReason("Нет звука");
+        active.setExpiresAt(Instant.now().minusSeconds(1));
+        when(assignments.findById(11L)).thenReturn(Optional.of(active));
+        assertThat(queue.confirmReduction(11, TG, 52).done()).isFalse();
+        assertThat(queue.ownsActive(11, TG)).isFalse();
+        verifyNoInteractions(applicationService);
+    }
 
     @Test
     @DisplayName("Принять: решение уходит в отклик, заявка закрыта, пропуски обнулены, карточка с вердиктом")
