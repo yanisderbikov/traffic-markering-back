@@ -53,10 +53,14 @@ class AdminCreditServiceImplTest {
     private final User finance = User.builder().id(3L).username("money@traffic.ru").name("Финансист").role(Role.FINANCE_MANAGER).build();
     private final Wallet wallet = Wallet.builder().id(20L).user(creator).balanceKopecks(100_00L).build();
 
-    private final AdminCreditServiceImpl service = new AdminCreditServiceImpl(
-            new WalletLedgerImpl(getterWallet, saverWallet, getterWalletTransaction, saverWalletTransaction),
-            new OperationReaderImpl(getterTransfer, mock(FileStorage.class)),
-            userRepository, currentUserService, getterTransfer, saverTransfer);
+    private final AdminCreditServiceImpl service = service(true);
+
+    private AdminCreditServiceImpl service(boolean enabled) {
+        return new AdminCreditServiceImpl(
+                new WalletLedgerImpl(getterWallet, saverWallet, getterWalletTransaction, saverWalletTransaction),
+                new OperationReaderImpl(getterTransfer, mock(FileStorage.class)),
+                userRepository, currentUserService, getterTransfer, saverTransfer, enabled, 10_000L);
+    }
 
     @BeforeEach
     void setUp() {
@@ -151,5 +155,27 @@ class AdminCreditServiceImplTest {
         assertThatThrownBy(() -> service.credit(3L, request(100L, "tx-3", null, null)))
                 .isInstanceOf(ResponseStatusException.class)
                 .hasMessageContaining("менеджер финансов");
+    }
+
+    @Test
+    void disabledByFlagCreditsNothing() {
+        assertThatThrownBy(() -> service(false).credit(2L, request(5_000_00L, "tx-off", null, null)))
+                .isInstanceOfSatisfying(ResponseStatusException.class,
+                        e -> assertThat(e.getStatusCode().value()).isEqualTo(403));
+        verify(saverWalletTransaction, never()).save(any());
+        verify(saverTransfer, never()).save(any());
+    }
+
+    @Test
+    void amountAboveLimitIsRejected() {
+        assertThatThrownBy(() -> service.credit(2L, request(10_000_01L, "tx-big", null, null)))
+                .isInstanceOfSatisfying(ResponseStatusException.class, e -> {
+                    assertThat(e.getStatusCode().value()).isEqualTo(400);
+                    assertThat(e.getReason()).isEqualTo("Не больше 10000 $ за одно зачисление");
+                });
+        verify(saverWalletTransaction, never()).save(any());
+
+        service.credit(2L, request(10_000_00L, "tx-max", null, null));
+        assertThat(wallet.getBalanceKopecks()).isEqualTo(100_00L + 10_000_00L);
     }
 }
