@@ -64,8 +64,9 @@ public class CampaignCreateUpdateRequestDTO {
             + "для запуска нужна хотя бы одна", example = "[\"TIKTOK\", \"YOUTUBE_SHORTS\"]")
     private Set<Platform> platforms;
 
-    @Schema(description = "Регион, просмотры из которого оплачиваются: CIS (СНГ), WORLD (весь мир); "
-            + "null — весь мир", example = "CIS")
+    @Schema(description = "На какую аудиторию рассчитан оффер: CIS (СНГ), WORLD (весь мир); null — весь мир. "
+            + "Ориентир для креаторов: при подаче и в расчёте не проверяется, оплачиваются все просмотры",
+            example = "CIS")
     private ViewRegion viewRegion;
 
     @Positive(message = "Минимальная длина ролика должна быть больше нуля")

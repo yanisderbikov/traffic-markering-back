@@ -1,47 +1,20 @@
 package ru.trafficmarkering.model.campaign;
 
-import java.util.Locale;
-import java.util.Map;
-import java.util.Set;
-
+/**
+ * На какую аудиторию рассчитан оффер. Ориентир для креаторов: географию просмотров при подаче
+ * и в расчёте не проверяем — автоматически её не получить, оплачиваются все просмотры.
+ */
 public enum ViewRegion {
-    CIS("СНГ", Set.of("RU", "BY", "KZ", "KG", "TJ", "UZ", "AM", "AZ", "TM", "MD")),
-    WORLD("Весь мир", Set.of());
+    CIS("СНГ"),
+    WORLD("Весь мир");
 
     private final String description;
-    private final Set<String> countries;
 
-    ViewRegion(String description, Set<String> countries) {
+    ViewRegion(String description) {
         this.description = description;
-        this.countries = countries;
     }
 
     public String getDescription() {
         return description;
-    }
-
-    public Set<String> getCountries() {
-        return countries;
-    }
-
-    public boolean isWorld() {
-        return this == WORLD;
-    }
-
-    public boolean covers(String countryCode) {
-        if (isWorld()) {
-            return true;
-        }
-        return countryCode != null && countries.contains(countryCode.toUpperCase(Locale.ROOT));
-    }
-
-    public long viewsWithin(Map<String, Long> countryViews) {
-        if (countryViews == null) {
-            return 0L;
-        }
-        return countryViews.entrySet().stream()
-                .filter(entry -> entry.getValue() != null && covers(entry.getKey()))
-                .mapToLong(Map.Entry::getValue)
-                .sum();
     }
 }

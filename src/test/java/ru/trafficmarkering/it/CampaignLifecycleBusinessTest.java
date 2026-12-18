@@ -92,6 +92,7 @@ class CampaignLifecycleBusinessTest extends CustomerMoneySupport {
         assertThat(draft.get("status").asText()).isEqualTo("DRAFT");
         assertThat(draft.get("platforms").size()).isEqualTo(3);
         assertThat(draft.get("viewRegion").asText()).isEqualTo("WORLD");
+        assertThat(draft.get("viewRegionDescription").asText()).isEqualTo("Весь мир");
 
         // Второй черновик не заводится: возвращается тот же, а явное создание — 409
         postAs(customer, null, "/api/campaigns/drafts")

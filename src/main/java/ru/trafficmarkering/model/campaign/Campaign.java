@@ -107,6 +107,7 @@ public class Campaign {
     @Column(nullable = false, length = 32)
     private CampaignStatus status = CampaignStatus.DRAFT;
 
+    /** На какую аудиторию рассчитан оффер; при подаче и в расчёте не учитывается */
     @Builder.Default
     @Enumerated(EnumType.STRING)
     @Column(name = "view_region", nullable = false, length = 32)
