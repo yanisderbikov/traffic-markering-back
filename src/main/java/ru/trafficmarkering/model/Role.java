@@ -59,12 +59,17 @@ public enum Role {
             case CUSTOMER -> EnumSet.of(OVERVIEW, RATING, CAMPAIGNS, WALLET, PROFILE);
             case CREATOR -> EnumSet.of(OVERVIEW, BOARD, RATING, APPLICATIONS, EARNINGS, STUDIO, PROFILE);
             case FINANCE_MANAGER -> EnumSet.of(OVERVIEW, RATING, CUSTOMER_WALLETS, TOP_UPS, PAYOUTS, OPERATIONS);
-            case ADMIN -> EnumSet.of(OVERVIEW, BOARD, RATING, CAMPAIGNS, APPLICATIONS, WALLET, EARNINGS,
-                    MODERATION, FRAUD, CREATOR_TRUST, STUDIO, PROFILE);
+            case ADMIN -> EnumSet.of(OVERVIEW, DASHBOARD, BOARD, RATING, CAMPAIGNS, APPLICATIONS, WALLET, EARNINGS,
+                    PAYOUTS, MODERATION, FRAUD, CREATOR_TRUST, STUDIO, PROFILE);
             case SUPER_ADMIN -> EnumSet.of(OVERVIEW, DASHBOARD, RATING, CAMPAIGNS, CUSTOMER_WALLETS, TOP_UPS, PAYOUTS,
                     OPERATIONS, MODERATION, FRAUD, CREATOR_TRUST, USERS, BROADCASTS, STUDIO);
             case SERVICE -> EnumSet.noneOf(CabinetTab.class);
         };
+    }
+
+    /** Управление выплатами креаторов не даёт прав на прочие финансовые операции. */
+    public boolean canManagePayouts() {
+        return isAdmin() || this == FINANCE_MANAGER;
     }
 
     public boolean isAdmin() {
