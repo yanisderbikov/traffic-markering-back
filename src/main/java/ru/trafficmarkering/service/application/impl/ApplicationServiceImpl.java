@@ -37,6 +37,7 @@ import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
 import ru.trafficmarkering.service.fraud.FraudCheckService;
+import ru.trafficmarkering.service.topgift.TopgiftRegistry;
 import ru.trafficmarkering.service.views.ViewsSyncService;
 import ru.trafficmarkering.util.PublicIdGenerator;
 
@@ -86,6 +87,7 @@ class ApplicationServiceImpl implements ApplicationService {
     private final ApplicationNotifications notifications;
     private final PlacementDtos placementDtos;
     private final ViewsSyncService viewsSyncService;
+    private final TopgiftRegistry topgiftRegistry;
 
     @Override
     @Transactional
@@ -139,8 +141,7 @@ class ApplicationServiceImpl implements ApplicationService {
 
         Application saved = saverApplication.save(application);
         if (rawVideoUrl != null) {
-            captureViews(saved);
-            notifications.submitted(saved);
+            captureAndSubmit(saved);
         }
         return toDto(saved);
     }
@@ -172,8 +173,7 @@ class ApplicationServiceImpl implements ApplicationService {
         }
 
         saverApplication.save(application);
-        captureViews(application);
-        notifications.submitted(application);
+        captureAndSubmit(application);
         return toDto(requireApplication(id));
     }
 
@@ -236,15 +236,7 @@ class ApplicationServiceImpl implements ApplicationService {
     @Transactional
     public ApplicationDTO moderate(UUID id, ApplicationStatusUpdateRequestDTO request) {
         User manager = currentUserService.require(Role.ADMIN);
-        Application application = requireApplication(id);
-        if (!MODERATION_DECISIONS.contains(request.getStatus())) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "На модерации отклик можно только одобрить или отклонить");
-        }
-        if (application.getStatus() != ApplicationStatus.PENDING) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Отклик уже не ждёт модерации: " + application.getStatus().getDescription().toLowerCase());
-        }
+        Application application = requirePending(id, request.getStatus());
 
         decide(application, request, manager);
         return toDto(requireApplication(id));
@@ -253,8 +245,29 @@ class ApplicationServiceImpl implements ApplicationService {
     @Override
     @Transactional
     public void moderateByManager(UUID id, ApplicationStatusUpdateRequestDTO request, Moderator moderator) {
+        Application application = requirePending(id, request.getStatus());
+        application.setModeratedByModerator(moderator);
+        decide(application, request, null);
+    }
+
+    @Override
+    @Transactional
+    public void approveWithReduction(UUID id, int percent, String reason, Moderator moderator) {
+        if (moderator == null || percent < 1 || percent > 99 || reason == null
+                || reason.isBlank() || reason.strip().length() > 500) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Укажите снижение от 1 до 99% и причину до 500 символов");
+        }
+        Application application = requirePending(id, ApplicationStatus.APPROVED);
+        application.setPayoutReductionPercent(percent);
+        application.setPayoutReductionReason(reason.strip());
+        application.setModeratedByModerator(moderator);
+        decide(application, new ApplicationStatusUpdateRequestDTO(ApplicationStatus.APPROVED, null), null);
+    }
+
+    private Application requirePending(UUID id, ApplicationStatus status) {
         Application application = requireApplication(id);
-        if (!MODERATION_DECISIONS.contains(request.getStatus())) {
+        if (!MODERATION_DECISIONS.contains(status)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "На модерации отклик можно только одобрить или отклонить");
         }
@@ -262,8 +275,7 @@ class ApplicationServiceImpl implements ApplicationService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Отклик уже не ждёт модерации: " + application.getStatus().getDescription().toLowerCase());
         }
-        application.setModeratedByModerator(moderator);
-        decide(application, request, null);
+        return application;
     }
 
     private void decide(Application application, ApplicationStatusUpdateRequestDTO request, User moderator) {
@@ -377,6 +389,8 @@ class ApplicationServiceImpl implements ApplicationService {
         // Тематику проверяем до ролика: ошибку выбора креатор увидит сразу, без похода на площадку
         ContentTopics.choose(application, campaign, contentTopic);
         videoValidator.check(new VideoSubmission(campaign, creator, application, rawVideoUrl)).applyTo(application);
+        // Оффер могли взять в работу задолго до отправки ролика на модерацию.
+        application.setSubmittedAt(Instant.now());
         application.setStatus(ApplicationStatus.PENDING);
     }
 
@@ -384,8 +398,12 @@ class ApplicationServiceImpl implements ApplicationService {
      * Просмотры снимаются один раз — при подаче ролика на проверку; дальше их никто не обновляет.
      * Площадка не отдала просмотры — подача не проходит, креатор пробует ещё раз.
      */
-    private void captureViews(Application application) {
+    private void captureAndSubmit(Application application) {
         viewsSyncService.captureNow(application.getId());
+        // Дату даёт площадка при замере. Конфликт откатывает и замер, и саму подачу до уведомления.
+        topgiftRegistry.claim(application.getCampaign().getId(), application.getId(),
+                application.getVideoUrl(), application.getVideoPublishedAt());
+        notifications.submitted(application);
     }
 
     private void requireAcceptingApplications(Campaign campaign) {
