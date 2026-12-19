@@ -20,6 +20,7 @@ import ru.trafficmarkering.model.application.ApplicationViewSnapshot;
 import ru.trafficmarkering.model.campaign.Campaign;
 import ru.trafficmarkering.model.fraud.FraudStatus;
 import ru.trafficmarkering.model.fraud.TrustLevel;
+import ru.trafficmarkering.model.wallet.PayoutNetwork;
 import ru.trafficmarkering.model.wallet.Transfer;
 import ru.trafficmarkering.model.wallet.Wallet;
 import ru.trafficmarkering.model.wallet.WalletTransaction;
@@ -32,6 +33,7 @@ import ru.trafficmarkering.repository.GetterWalletTransaction;
 import ru.trafficmarkering.repository.SaverApplication;
 import ru.trafficmarkering.repository.SaverTransfer;
 import ru.trafficmarkering.service.auth.CurrentUserService;
+import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.earnings.EarningsService;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
@@ -44,6 +46,7 @@ import ru.trafficmarkering.util.SnapshotPayout;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -68,6 +71,8 @@ class EarningsServiceImpl implements EarningsService {
     private final FraudProperties fraudProperties;
     private final UsdtRateService usdtRateService;
     private final CommissionProperties commissionProperties;
+    private final CampaignAccrualService campaignAccrualService;
+    private final PayoutFunding funding;
 
     /** Окно удержания в днях: в кошелёк уезжают только просмотры, снятые не позже чем N дней назад */
     @Value("${earnings.hold-days:7}")
@@ -102,10 +107,14 @@ class EarningsServiceImpl implements EarningsService {
                 .mapToLong(Application::uncreditedKopecks)
                 .filter(delta -> delta > 0)
                 .sum();
+        List<CreatorWalletDTO.NetworkFee> networks = Arrays.stream(PayoutNetwork.values())
+                .map(network -> new CreatorWalletDTO.NetworkFee(network, network.networkFeeKopecks())).toList();
+        long commission = commissionProperties.commissionOf(wallet.balance());
+        boolean payoutAvailable = !trust.blocksCredit() && wallet.balance() >= minPayoutKopecks()
+                && networks.stream().anyMatch(network ->
+                        Transfer.payoutNetKopecks(wallet.balance(), commission, network.networkFeeKopecks()) > 0);
         return new CreatorWalletDTO(creator.getId(), wallet.balance(), reserved, paidOut, earned, pending,
-                wallet.balance() >= minPayoutKopecks() && !trust.blocksCredit(),
-                minPayoutKopecks(),
-                commissionProperties.getPercent(),
+                payoutAvailable, minPayoutKopecks(), commissionProperties.getPercent(), networks,
                 wallet.getUpdatedAt() != null ? wallet.getUpdatedAt().toString() : null);
     }
 
@@ -140,20 +149,34 @@ class EarningsServiceImpl implements EarningsService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "Минимальная сумма вывода — " + MoneyUtil.formatRubles(minPayoutKopecks()));
         }
-        String address = request.getTronAddress().trim();
-        if (!Transfer.isTronAddress(address)) {
+        PayoutNetwork network = request.getNetwork();
+        String address = request.getWalletAddress().trim();
+        if (!network.validAddress(address)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "Адрес не похож на кошелёк TRON (TRC-20): он начинается с T и состоит из 34 символов");
+                    "Проверьте адрес кошелька USDT в сети " + network.label());
+        }
+        long commission = commissionProperties.commissionOf(amount);
+        long net = Transfer.payoutNetKopecks(amount, commission, network.networkFeeKopecks());
+        if (net <= 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Сумма после комиссий должна быть больше нуля. Увеличьте сумму вывода");
+        }
+        if (net != request.getExpectedTransferKopecks()) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Сумма к получению изменилась. Обновите страницу и проверьте комиссии");
         }
         BigDecimal usdtRate = usdtRateService.current().askPrice();
         Wallet wallet = ledger.lockWallet(creator);
         WalletTransaction transaction = ledger.post(wallet, WalletTransactionType.PAYOUT, -amount,
-                WalletTransactionStatus.PENDING, null, creator, "USDT TRC-20 → " + address);
+                WalletTransactionStatus.PENDING, null, creator, "USDT " + network.label() + " → " + address);
         Transfer transfer = saverTransfer.save(Transfer.builder()
                 .transaction(transaction)
+                .payoutApprovedAt(funding.reserve(transaction))
+                .network(network)
+                .networkFeeKopecks(network.networkFeeKopecks())
                 .tronAddress(address)
                 .usdtRate(usdtRate)
-                .commissionKopecks(commissionProperties.commissionOf(amount))
+                .commissionKopecks(commission)
                 .build());
         return operationReader.detail(transaction, transfer);
     }
@@ -184,6 +207,9 @@ class EarningsServiceImpl implements EarningsService {
                     "Отменить можно только заявку, которую финансист ещё не отправил");
         }
         Transfer transfer = requireTransfer(transaction);
+        if (transfer.getClaimedBy() != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Финансист уже взял выплату в работу");
+        }
         ledger.restore(transaction, WalletTransactionStatus.CANCELLED);
         transfer.cancel();
         saverTransfer.save(transfer);
@@ -193,6 +219,8 @@ class EarningsServiceImpl implements EarningsService {
     @Override
     @Transactional
     public int creditAccrued() {
+        // У старых кампаний потраченные деньги могли снова попасть в начисления другого ролика.
+        campaignAccrualService.reconcilePriorCredits();
         Map<Long, List<Application>> byCreator = getterApplication.getCreditable().stream()
                 .collect(Collectors.groupingBy(application -> application.getCreator().getId(),
                         LinkedHashMap::new, Collectors.toList()));
@@ -229,8 +257,9 @@ class EarningsServiceImpl implements EarningsService {
                 if (wallet == null) {
                     wallet = ledger.lockWallet(creator);
                 }
-                ledger.post(wallet, WalletTransactionType.EARNING, amount, WalletTransactionStatus.DONE,
-                        campaign, null, campaign.getTitle());
+                WalletTransaction credit = ledger.post(wallet, WalletTransactionType.EARNING, amount,
+                        WalletTransactionStatus.DONE, campaign, null, campaign.getTitle());
+                funding.recordCredit(credit, application);
                 long already = application.getCreditedKopecks() != null ? application.getCreditedKopecks() : 0L;
                 application.setCreditedKopecks(already + amount);
                 saverApplication.save(application);
@@ -272,9 +301,8 @@ class EarningsServiceImpl implements EarningsService {
         if (!campaign.paysViews(views)) {
             return 0L;
         }
-        long maturedAccrual = Math.min(application.accrued(),
-                PayoutCalculator.accrual(campaign.capPaidViews(views), application.rateFor(campaign), Long.MAX_VALUE));
-        return maturedAccrual - credited;
+        long gross = PayoutCalculator.accrual(campaign.capPaidViews(views), application.rateFor(campaign), Long.MAX_VALUE);
+        return maturedAfterReduction(application, gross) - credited;
     }
 
     /**
@@ -301,10 +329,15 @@ class EarningsServiceImpl implements EarningsService {
         if (!campaign.paysViews(views)) {
             return 0L;
         }
-        long matured = Math.min(application.accrued(),
-                SnapshotPayout.reward(campaign.capPaidViews(views), application.creditableRate(),
-                        campaign.getMaxRewardPerVideoKopecks()));
-        return matured - credited;
+        long gross = SnapshotPayout.reward(campaign.capPaidViews(views), application.creditableRate(),
+                campaign.getMaxRewardPerVideoKopecks());
+        return maturedAfterReduction(application, gross) - credited;
+    }
+
+    private long maturedAfterReduction(Application application, long matured) {
+        // Лимит бюджета в accrued уже снижен. Процент применяем только к заново рассчитанной созревшей части.
+        return Math.min(application.accrued(),
+                PayoutCalculator.afterReduction(matured, application.getPayoutReductionPercent()));
     }
 
     private long minPayoutKopecks() {
