@@ -32,6 +32,7 @@ import ru.trafficmarkering.repository.GetterWalletTransaction;
 import ru.trafficmarkering.repository.SaverApplication;
 import ru.trafficmarkering.repository.SaverTransfer;
 import ru.trafficmarkering.service.auth.CurrentUserService;
+import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.earnings.EarningsService;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
 import ru.trafficmarkering.service.rate.UsdtRateService;
@@ -68,6 +69,7 @@ class EarningsServiceImpl implements EarningsService {
     private final FraudProperties fraudProperties;
     private final UsdtRateService usdtRateService;
     private final CommissionProperties commissionProperties;
+    private final CampaignAccrualService campaignAccrualService;
 
     /** Окно удержания в днях: в кошелёк уезжают только просмотры, снятые не позже чем N дней назад */
     @Value("${earnings.hold-days:7}")
@@ -193,6 +195,8 @@ class EarningsServiceImpl implements EarningsService {
     @Override
     @Transactional
     public int creditAccrued() {
+        // У старых кампаний потраченные деньги могли снова попасть в начисления другого ролика.
+        campaignAccrualService.reconcilePriorCredits();
         Map<Long, List<Application>> byCreator = getterApplication.getCreditable().stream()
                 .collect(Collectors.groupingBy(application -> application.getCreator().getId(),
                         LinkedHashMap::new, Collectors.toList()));
@@ -272,9 +276,8 @@ class EarningsServiceImpl implements EarningsService {
         if (!campaign.paysViews(views)) {
             return 0L;
         }
-        long maturedAccrual = Math.min(application.accrued(),
-                PayoutCalculator.accrual(campaign.capPaidViews(views), application.rateFor(campaign), Long.MAX_VALUE));
-        return maturedAccrual - credited;
+        long gross = PayoutCalculator.accrual(campaign.capPaidViews(views), application.rateFor(campaign), Long.MAX_VALUE);
+        return maturedAfterReduction(application, gross) - credited;
     }
 
     /**
@@ -301,10 +304,15 @@ class EarningsServiceImpl implements EarningsService {
         if (!campaign.paysViews(views)) {
             return 0L;
         }
-        long matured = Math.min(application.accrued(),
-                SnapshotPayout.reward(campaign.capPaidViews(views), application.creditableRate(),
-                        campaign.getMaxRewardPerVideoKopecks()));
-        return matured - credited;
+        long gross = SnapshotPayout.reward(campaign.capPaidViews(views), application.creditableRate(),
+                campaign.getMaxRewardPerVideoKopecks());
+        return maturedAfterReduction(application, gross) - credited;
+    }
+
+    private long maturedAfterReduction(Application application, long matured) {
+        // Лимит бюджета в accrued уже снижен. Процент применяем только к заново рассчитанной созревшей части.
+        return Math.min(application.accrued(),
+                PayoutCalculator.afterReduction(matured, application.getPayoutReductionPercent()));
     }
 
     private long minPayoutKopecks() {
