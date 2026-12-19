@@ -34,7 +34,7 @@ import java.util.UUID;
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
-@Builder
+@Builder(toBuilder = true)
 @ToString
 public class Application {
 
@@ -156,6 +156,17 @@ public class Application {
     @Column(name = "rejection_reason", columnDefinition = "TEXT")
     private String rejectionReason;
 
+    /** Процент снижения выплаты за весь ролик. Ставка и число просмотров остаются исходными. */
+    @Column(name = "payout_reduction_percent")
+    private Integer payoutReductionPercent;
+
+    @Column(name = "payout_reduction_reason", length = 500)
+    private String payoutReductionReason;
+
+    /** Сколько уже ушло в кошельки по более поздним откликам на момент решения со снижением. */
+    @Column(name = "payout_reduction_prior_credits_kopecks")
+    private Long payoutReductionPriorCreditsKopecks;
+
     /** Тематика ролика, которую креатор выбрал при подаче; ставка по ней лежит в baseRateKopecks */
     @Column(name = "content_topic", length = 64)
     private String contentTopic;
@@ -180,7 +191,7 @@ public class Application {
     @JoinColumn(name = "billing_snapshot_id")
     private ApplicationViewSnapshot billingSnapshot;
 
-    /** Оплачиваемые просмотры работы: из снимка при подаче, с учётом округления и потолка новичка */
+    /** Оплачиваемые просмотры работы: из снимка при подаче, с учётом округления и ограничения по репутации */
     @Column(name = "billing_views")
     private Long billingViews;
 
