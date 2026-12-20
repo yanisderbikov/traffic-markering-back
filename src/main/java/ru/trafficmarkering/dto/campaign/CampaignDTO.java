@@ -16,7 +16,9 @@ public record CampaignDTO(
         UUID id,
         @Schema(description = "Короткий номер для публичных ссылок") String publicId,
         String title,
+        @Schema(description = "Публичное название организации для этого оффера", maxLength = 100) String organizationName,
         String description,
+        @Schema(description = "Публичные правила для креаторов в порядке показа") List<String> creatorRules,
         @Schema(description = "Временная ссылка на фотографию; null — фото не загружено") String photoUrl,
         @Schema(description = "Ключ фотографии в хранилище; отправляется обратно при обновлении") String photoKey,
         @Schema(description = "Тематика; null — не выбрана") String topic,
@@ -79,7 +81,9 @@ public record CampaignDTO(
                 campaign.getId(),
                 campaign.getPublicId(),
                 campaign.getTitle(),
+                campaign.getOrganizationName(),
                 campaign.getDescription(),
+                List.copyOf(campaign.getCreatorRules()),
                 photoUrl,
                 campaign.getPhotoKey(),
                 campaign.getTopic() != null ? campaign.getTopic().getCode() : null,
@@ -126,7 +130,7 @@ public record CampaignDTO(
 
     /** Для публичной страницы: ссылку и промокод креатор получает, когда берёт оффер в работу. */
     public CampaignDTO withoutPromoMaterials() {
-        return new CampaignDTO(id, publicId, title, description, photoUrl, photoKey, topic, topicDescription,
+        return new CampaignDTO(id, publicId, title, organizationName, description, creatorRules, photoUrl, photoKey, topic, topicDescription,
                 topicAverageRatePerThousandKopecks, ratePerThousandKopecks, contentRates, budgetKopecks, spentKopecks,
                 remainingKopecks, status, statusDescription, platforms, viewRegion,
                 viewRegionDescription, minVideoSeconds, minPaidViews, maxPaidViews, maxVideosPerCreator, startsAt, endsAt,
@@ -144,7 +148,7 @@ public record CampaignDTO(
     public CampaignDTO forGuest() {
         List<CampaignMaterialDTO> guestMaterials = materials == null ? List.of()
                 : materials.stream().map(CampaignMaterialDTO::withoutAccess).toList();
-        return new CampaignDTO(id, publicId, title, description, photoUrl, null, topic, topicDescription,
+        return new CampaignDTO(id, publicId, title, organizationName, description, creatorRules, photoUrl, null, topic, topicDescription,
                 topicAverageRatePerThousandKopecks, ratePerThousandKopecks, contentRates, null, null,
                 remainingKopecks, status, statusDescription, platforms, viewRegion,
                 viewRegionDescription, minVideoSeconds, minPaidViews, maxPaidViews, maxVideosPerCreator, startsAt, endsAt,

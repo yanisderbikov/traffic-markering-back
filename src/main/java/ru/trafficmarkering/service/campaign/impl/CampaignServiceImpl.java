@@ -157,6 +157,11 @@ class CampaignServiceImpl implements CampaignService {
         Campaign saved = saverCampaign.save(campaign);
         walletService.reallocate(saved, previousBudget, budgetOf(saved));
         campaignAccrualService.recalculate(saved);
+        if (budgetOf(saved) < previousBudget) {
+            // До пересчёта старый spent мог не учитывать уже выданное по отклонённому ролику.
+            // Исключение откатит и возврат в кошелёк заказчика в этой же транзакции.
+            requireBudgetCoversSpent(saved, saved.getBudgetKopecks());
+        }
         return toDTO(saved, customerProfile(saved.getCustomer()));
     }
 
@@ -305,7 +310,19 @@ class CampaignServiceImpl implements CampaignService {
 
     private void apply(Campaign campaign, CampaignCreateUpdateRequestDTO request) {
         campaign.setTitle(trimToNull(request.getTitle()));
+        // Сохранение старым клиентом не должно сбрасывать подпись баннера.
+        if (request.getOrganizationName() != null) {
+            campaign.setOrganizationName(trimToNull(request.getOrganizationName().strip()));
+        }
         campaign.setDescription(trimToNull(request.getDescription()));
+        // Клиенты до появления правил не отправляют это поле даже при полном обновлении.
+        if (request.getCreatorRules() != null) {
+            var rules = request.getCreatorRules().stream().map(String::strip).toList();
+            if (!campaign.getCreatorRules().equals(rules)) {
+                campaign.getCreatorRules().clear();
+                campaign.getCreatorRules().addAll(rules);
+            }
+        }
         campaign.setPhotoKey(validPhotoKey(request.getPhotoKey()));
         campaign.setTopic(topicOrNull(request.getTopic()));
         campaign.setRatePerThousandKopecks(request.getRatePerThousandKopecks());
@@ -420,9 +437,8 @@ class CampaignServiceImpl implements CampaignService {
     }
 
     /**
-     * Потолок оплачиваемых просмотров действует на уже поданные ролики: снизить его после откликов —
-     * срезать начисленное, а зачисленное в кошельки назад не вернуть, и бюджет кампании «освободится»
-     * поверх уже выплаченного. Поэтому после первого отклика потолок можно только поднять или снять.
+     * Сохраняем прежнюю защиту тех, кто уже взял оффер в работу, но пока не подал ролик.
+     * Для отправленных работ предел уже зафиксирован в заявке.
      */
     private void requirePaidViewsCapNotLowered(Campaign campaign, Long requested) {
         if (requested == null) {

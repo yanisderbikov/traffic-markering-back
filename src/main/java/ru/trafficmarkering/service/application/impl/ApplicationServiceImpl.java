@@ -8,6 +8,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
+import ru.trafficmarkering.config.FraudProperties;
 import ru.trafficmarkering.dto.application.ApplicationCreateRequestDTO;
 import ru.trafficmarkering.dto.application.ApplicationDTO;
 import ru.trafficmarkering.dto.application.ApplicationStatusUpdateRequestDTO;
@@ -37,6 +38,7 @@ import ru.trafficmarkering.service.auth.CurrentUserService;
 import ru.trafficmarkering.service.campaign.CampaignAccrualService;
 import ru.trafficmarkering.service.fraud.CreatorTrustService;
 import ru.trafficmarkering.service.fraud.FraudCheckService;
+import ru.trafficmarkering.service.topgift.TopgiftRegistry;
 import ru.trafficmarkering.service.views.ViewsSyncService;
 import ru.trafficmarkering.util.PublicIdGenerator;
 
@@ -86,6 +88,8 @@ class ApplicationServiceImpl implements ApplicationService {
     private final ApplicationNotifications notifications;
     private final PlacementDtos placementDtos;
     private final ViewsSyncService viewsSyncService;
+    private final TopgiftRegistry topgiftRegistry;
+    private final FraudProperties fraudProperties;
 
     @Override
     @Transactional
@@ -139,8 +143,7 @@ class ApplicationServiceImpl implements ApplicationService {
 
         Application saved = saverApplication.save(application);
         if (rawVideoUrl != null) {
-            captureViews(saved);
-            notifications.submitted(saved);
+            captureAndSubmit(saved, campaign);
         }
         return toDto(saved);
     }
@@ -156,7 +159,8 @@ class ApplicationServiceImpl implements ApplicationService {
         if (application.getStatus() != ApplicationStatus.IN_PROGRESS) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Ролик к этой работе уже приложен");
         }
-        Campaign campaign = application.getCampaign();
+        Campaign campaign = getterCampaign.getByIdForShare(application.getCampaign().getId())
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Объявление не найдено"));
         if (campaign.paysBySnapshot()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, SNAPSHOT_FLOW_HINT);
         }
@@ -172,8 +176,7 @@ class ApplicationServiceImpl implements ApplicationService {
         }
 
         saverApplication.save(application);
-        captureViews(application);
-        notifications.submitted(application);
+        captureAndSubmit(application, campaign);
         return toDto(requireApplication(id));
     }
 
@@ -236,15 +239,7 @@ class ApplicationServiceImpl implements ApplicationService {
     @Transactional
     public ApplicationDTO moderate(UUID id, ApplicationStatusUpdateRequestDTO request) {
         User manager = currentUserService.require(Role.ADMIN);
-        Application application = requireApplication(id);
-        if (!MODERATION_DECISIONS.contains(request.getStatus())) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "На модерации отклик можно только одобрить или отклонить");
-        }
-        if (application.getStatus() != ApplicationStatus.PENDING) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Отклик уже не ждёт модерации: " + application.getStatus().getDescription().toLowerCase());
-        }
+        Application application = requirePending(id, request.getStatus());
 
         decide(application, request, manager);
         return toDto(requireApplication(id));
@@ -253,8 +248,29 @@ class ApplicationServiceImpl implements ApplicationService {
     @Override
     @Transactional
     public void moderateByManager(UUID id, ApplicationStatusUpdateRequestDTO request, Moderator moderator) {
+        Application application = requirePending(id, request.getStatus());
+        application.setModeratedByModerator(moderator);
+        decide(application, request, null);
+    }
+
+    @Override
+    @Transactional
+    public void approveWithReduction(UUID id, int percent, String reason, Moderator moderator) {
+        if (moderator == null || percent < 1 || percent > 99 || reason == null
+                || reason.isBlank() || reason.strip().length() > 500) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Укажите снижение от 1 до 99% и причину до 500 символов");
+        }
+        Application application = requirePending(id, ApplicationStatus.APPROVED);
+        application.setPayoutReductionPercent(percent);
+        application.setPayoutReductionReason(reason.strip());
+        application.setModeratedByModerator(moderator);
+        decide(application, new ApplicationStatusUpdateRequestDTO(ApplicationStatus.APPROVED, null), null);
+    }
+
+    private Application requirePending(UUID id, ApplicationStatus status) {
         Application application = requireApplication(id);
-        if (!MODERATION_DECISIONS.contains(request.getStatus())) {
+        if (!MODERATION_DECISIONS.contains(status)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                     "На модерации отклик можно только одобрить или отклонить");
         }
@@ -262,8 +278,7 @@ class ApplicationServiceImpl implements ApplicationService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Отклик уже не ждёт модерации: " + application.getStatus().getDescription().toLowerCase());
         }
-        application.setModeratedByModerator(moderator);
-        decide(application, request, null);
+        return application;
     }
 
     private void decide(Application application, ApplicationStatusUpdateRequestDTO request, User moderator) {
@@ -377,6 +392,9 @@ class ApplicationServiceImpl implements ApplicationService {
         // Тематику проверяем до ролика: ошибку выбора креатор увидит сразу, без похода на площадку
         ContentTopics.choose(application, campaign, contentTopic);
         videoValidator.check(new VideoSubmission(campaign, creator, application, rawVideoUrl)).applyTo(application);
+        // Оффер могли взять в работу задолго до отправки ролика на модерацию.
+        application.freezeTerms(campaign);
+        application.setSubmittedAt(Instant.now());
         application.setStatus(ApplicationStatus.PENDING);
     }
 
@@ -384,8 +402,24 @@ class ApplicationServiceImpl implements ApplicationService {
      * Просмотры снимаются один раз — при подаче ролика на проверку; дальше их никто не обновляет.
      * Площадка не отдала просмотры — подача не проходит, креатор пробует ещё раз.
      */
-    private void captureViews(Application application) {
-        viewsSyncService.captureNow(application.getId());
+    private void captureAndSubmit(Application application, Campaign campaign) {
+        // Предварительная проверка может пройти без счётчика (OAuth). Берём именно итоговый замер,
+        // а не максимум со старыми просмотрами, сохранённый в самой работе.
+        long views = viewsSyncService.captureNow(application.getId()).snapshot().totalViews();
+        if (!campaign.paysViews(views)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "У ролика " + views + " просмотров. Для подачи нужно не меньше " + campaign.getMinPaidViews()
+                            + ". Подайте ролик ещё раз, когда он наберёт достаточно просмотров.");
+        }
+        if (!campaign.paysViews(fraudProperties.getNewCreatorMaxPayableViews())
+                && creatorTrustService.levelOf(application.getCreator().getId()).capsPayableViews()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Ваш лимит оплачиваемых просмотров ниже минимума оффера (" + campaign.getMinPaidViews() + ").");
+        }
+        // Дату даёт площадка при замере. Конфликт откатывает и замер, и саму подачу до уведомления.
+        topgiftRegistry.claim(application.getCampaign().getId(), application.getId(),
+                application.getVideoUrl(), application.getVideoPublishedAt());
+        notifications.submitted(application);
     }
 
     private void requireAcceptingApplications(Campaign campaign) {
