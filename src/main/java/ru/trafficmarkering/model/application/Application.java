@@ -14,7 +14,6 @@ import org.hibernate.annotations.GenericGenerator;
 import org.hibernate.annotations.UpdateTimestamp;
 import ru.trafficmarkering.model.User;
 import ru.trafficmarkering.model.campaign.Campaign;
-import ru.trafficmarkering.model.campaign.ViewRegion;
 import ru.trafficmarkering.model.fraud.FraudFlag;
 import ru.trafficmarkering.model.fraud.FraudFlagsConverter;
 import ru.trafficmarkering.model.fraud.FraudStatus;
@@ -35,7 +34,7 @@ import java.util.UUID;
 @Setter
 @NoArgsConstructor
 @AllArgsConstructor
-@Builder
+@Builder(toBuilder = true)
 @ToString
 public class Application {
 
@@ -70,6 +69,17 @@ public class Application {
 
     @Column(name = "video_key", length = 512)
     private String videoKey;
+
+    @Column(name = "brand_task_id", updatable = false)
+    private UUID brandTaskId;
+
+    /** Разовый бонус за серию. Только на той работе, которой креатор завершил серию. */
+    @Column(name = "brand_bonus_kopecks")
+    private Long brandBonusKopecks;
+
+    public boolean isBrandSubmission() {
+        return brandTaskId != null;
+    }
 
     /** Запись экрана со статистикой ролика из /api/files/stats-recording/presign: менеджер сверяет просмотры и гео */
     @Column(name = "stats_recording_key", length = 512)
@@ -157,9 +167,90 @@ public class Application {
     @Column(name = "rejection_reason", columnDefinition = "TEXT")
     private String rejectionReason;
 
+    /** Процент снижения выплаты за весь ролик. Ставка и число просмотров остаются исходными. */
+    @Column(name = "payout_reduction_percent")
+    private Integer payoutReductionPercent;
+
+    @Column(name = "payout_reduction_reason", length = 500)
+    private String payoutReductionReason;
+
+    /** Сколько уже зарезервировано по более поздним откликам на момент решения со снижением. */
+    @Column(name = "payout_reduction_prior_credits_kopecks")
+    private Long payoutReductionPriorCreditsKopecks;
+
     /** Тематика ролика, которую креатор выбрал при подаче; ставка по ней лежит в baseRateKopecks */
     @Column(name = "content_topic", length = 64)
     private String contentTopic;
+
+    // null в лимите означает отсутствие ограничения. Только отсутствие источника
+    // позволяет использовать текущие параметры (черновик до подачи).
+    @Column(name = "terms_source", length = 16)
+    private String termsSource;
+    @Column(name = "terms_min_views")
+    private Long termsMinViews;
+    @Column(name = "terms_max_views")
+    private Long termsMaxViews;
+    @Column(name = "terms_max_reward_kopecks")
+    private Long termsMaxRewardKopecks;
+    @Column(name = "legacy_reserved_views")
+    private Long legacyReservedViews;
+    @Column(name = "legacy_reserved_kopecks")
+    private Long legacyReservedKopecks;
+    @Column(name = "quote_terms_key", length = 384)
+    private String quoteTermsKey;
+
+    @Column(name = "restored_total_kopecks")
+    private Long restoredTotalKopecks;
+    @Column(name = "restored_by")
+    private Long restoredBy;
+    @Column(name = "restored_at")
+    private Instant restoredAt;
+    @ToString.Exclude
+    @Column(name = "restoration_evidence", length = 500)
+    private String restorationEvidence;
+
+    public void freezeTerms(Campaign offer) {
+        if (termsSource != null) return;
+        termsSource = "SUBMISSION";
+        termsMinViews = offer.getMinPaidViews();
+        termsMaxViews = offer.getMaxPaidViews();
+        termsMaxRewardKopecks = offer.getMaxRewardPerVideoKopecks();
+        if (baseRateKopecks == null) baseRateKopecks = offer.getRatePerThousandKopecks();
+        quoteTermsKey = null;
+    }
+
+    public Long minimumViews(Campaign offer) {
+        return termsSource == null ? offer.getMinPaidViews() : termsMinViews;
+    }
+
+    public Long maximumViews(Campaign offer) {
+        return termsSource == null ? offer.getMaxPaidViews() : termsMaxViews;
+    }
+
+    public Long maximumReward(Campaign offer) {
+        return termsSource == null ? offer.getMaxRewardPerVideoKopecks() : termsMaxRewardKopecks;
+    }
+
+    /** Сохраняем только существующий резерв, пока замер и решение о надбавках его подтверждают. */
+    public long legacyReserve(long views, boolean creditable) {
+        if (!"LEGACY".equals(termsSource) || legacyReservedViews == null || legacyReservedKopecks == null
+                || views < legacyReservedViews || views <= 0) return 0L;
+        long baseline = Math.min(accrued(), legacyReservedKopecks);
+        if (!submittedBySnapshot()) return baseline;
+        long rate = creditable ? creditableRate() : reservedRate();
+        long approved = ru.trafficmarkering.util.PayoutCalculator.accrual(views, rate, Long.MAX_VALUE);
+        return Math.min(baseline, ru.trafficmarkering.util.PayoutCalculator.afterReduction(approved, payoutReductionPercent));
+    }
+
+    public boolean qualifies(Campaign offer, long count) {
+        Long min = minimumViews(offer);
+        return min == null || count >= min;
+    }
+
+    public long cappedViews(Campaign offer, long count) {
+        Long max = maximumViews(offer);
+        return max == null ? count : Math.min(count, max);
+    }
 
     // ---- «Ссылка и промокод» (Campaign.paymentModel = SNAPSHOT) ----
 
@@ -181,7 +272,7 @@ public class Application {
     @JoinColumn(name = "billing_snapshot_id")
     private ApplicationViewSnapshot billingSnapshot;
 
-    /** Оплачиваемые просмотры работы: из снимка при подаче, с учётом региона, округления и потолка новичка */
+    /** Оплачиваемые просмотры работы: из снимка при подаче, с учётом округления и ограничения по репутации */
     @Column(name = "billing_views")
     private Long billingViews;
 
@@ -269,10 +360,6 @@ public class Application {
         return views != null ? views : 0L;
     }
 
-    public boolean geographyKnown() {
-        return countryViews != null;
-    }
-
     public Placement link() {
         if (linkPlacement == null) {
             linkPlacement = new Placement();
@@ -302,7 +389,7 @@ public class Application {
 
     /**
      * Ставка за 1000 просмотров обычного отклика: зафиксированная по тематике ролика при подаче,
-     * а без тематики — текущая ставка объявления.
+     * без тематики — ставка оффера при подаче. Для черновика берём текущую ставку.
      */
     public long rateFor(Campaign campaign) {
         if (baseRateKopecks != null) {
@@ -328,15 +415,5 @@ public class Application {
     /** Ставка, которая уже уходит в кошелёк: база и засчитанные надбавки. */
     public long creditableRate() {
         return rateParts().rate(link().state().creditable(), promo().state().creditable());
-    }
-
-    public PayableViews payableViews(ViewRegion region) {
-        if (region == null || region.isWorld()) {
-            return PayableViews.of(totalViews());
-        }
-        if (!geographyKnown()) {
-            return PayableViews.withoutGeography();
-        }
-        return PayableViews.of(Math.min(totalViews(), region.viewsWithin(countryViews)));
     }
 }
